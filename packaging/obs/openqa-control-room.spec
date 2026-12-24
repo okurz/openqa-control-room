@@ -64,7 +64,13 @@ The package contains the control-room data tool and the control-room-game
 %{cargo_build}
 
 %check
-%{cargo_test}
+# Linking the Bevy test binaries in parallel with debug info exceeds the
+# memory of the aarch64 OBS workers.
+unset LIBSSH2_SYS_USE_PKG_CONFIG
+export CARGO_INCREMENTAL=0 CARGO_FEATURE_VENDORED=1
+export CARGO_TARGET_DIR=%{_builddir}/%{buildsubdir}/target/
+export RUSTFLAGS="%{?__rustflags} -Clink-arg=-Wl,-z,relro,-z,now -C debuginfo=0"
+%{_bindir}/cargo test --offline --no-fail-fast -j1
 
 %install
 install -Dm755 target/release/control-room %{buildroot}%{_bindir}/control-room
