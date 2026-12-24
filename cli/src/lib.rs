@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use ocr_core::{
-    ApiCredentials, AuditedDataset, Error, FetchOptions, OpenQaClient, default_data_dir,
+    ApiCredentials, AuditedDataset, CommentIds, Error, FetchOptions, OpenQaClient, PostOptions,
+    PostTransport, Poster, comments_sidecar_path, default_data_dir, existing_judgment_posts,
     export_agreed_judgments, export_audio, fetch_snapshots, load_judgments, refresh_snapshots,
     resolve_data_dir, resolve_judgments_path,
 };
@@ -24,6 +25,28 @@ enum Command {
     Fetch(FetchArgs),
     Export(ExportArgs),
     Audio(AudioArgs),
+    Post(PostArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct PostArgs {
+    #[arg(long)]
+    pub host: String,
+    #[arg(
+        long,
+        help = "Judgments file (default: judgments.jsonl in the snapshot directory)"
+    )]
+    pub judgments: Option<PathBuf>,
+    #[arg(long)]
+    pub job: Option<u64>,
+    #[arg(long)]
+    pub dry_run: bool,
+    #[arg(long, value_parser = parse_transport)]
+    pub transport: Option<PostTransport>,
+}
+
+fn parse_transport(value: &str) -> Result<PostTransport, String> {
+    value.parse()
 }
 
 #[derive(Debug, Args)]
@@ -71,6 +94,7 @@ fn run_command(command: Command) -> Result<(), Error> {
         Command::Fetch(args) => run_fetch(&args),
         Command::Export(args) => run_export(&args),
         Command::Audio(args) => run_audio(&args),
+        Command::Post(args) => run_post(&args),
     }
 }
 
@@ -147,6 +171,47 @@ pub fn run_audio(args: &AudioArgs) -> Result<(), Error> {
             export.levels.rms,
             export.levels.duration_seconds,
             export.path.display()
+        );
+    }
+    Ok(())
+}
+
+pub fn run_post(args: &PostArgs) -> Result<(), Error> {
+    let mut options = PostOptions::for_host(&args.host)?;
+    options.transport = args.transport;
+    run_post_with_options(args, &options)
+}
+
+pub fn run_post_with_options(args: &PostArgs, options: &PostOptions) -> Result<(), Error> {
+    let judgments_path = resolve_judgments_path(args.judgments.as_deref(), &default_data_dir());
+    let judgments = load_judgments(&judgments_path)?;
+    let host = args.host.trim().trim_end_matches('/');
+    let sidecar = comments_sidecar_path(&judgments_path);
+    let ids = if args.dry_run {
+        CommentIds::default()
+    } else {
+        CommentIds::load(&sidecar).map_err(Error::InvalidInput)?
+    };
+    let posts = existing_judgment_posts(&judgments, args.job, host, &ids);
+    if args.dry_run {
+        for post in &posts {
+            println!("{}", post.text);
+        }
+        return Ok(());
+    }
+    let poster = Poster::new(options.clone());
+    let mut ids = ids;
+    for post in posts {
+        let posted = poster.post_text(post.job_id, &post.text, post.existing_id)?;
+        ids.set(host, &post.player, post.job_id, posted.id);
+        ids.save(&sidecar).map_err(Error::InvalidInput)?;
+        eprintln!(
+            "{} comment {} on {} for job #{} ({})",
+            if posted.updated { "Updated" } else { "Posted" },
+            posted.id,
+            host,
+            post.job_id,
+            post.player
         );
     }
     Ok(())
