@@ -350,6 +350,47 @@ pub fn log_evidence_mark(file: &str, anchor: u32, focus: u32) -> EvidenceMark {
     }
 }
 
+pub fn find_failure_line(lines: &[String]) -> Option<usize> {
+    const STRONG: [&str; 6] = [
+        "test died",
+        "post fail hook died",
+        "job tainted",
+        "check_asserted_screen",
+        "no candidate needle",
+        "died:",
+    ];
+    for (index, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if STRONG.iter().any(|marker| lower.contains(marker)) {
+            return Some(index);
+        }
+    }
+    const WEAK: [&str; 5] = ["[error]", "[warn]", "failed", "failure", "timeout"];
+    for (index, line) in lines.iter().enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if WEAK.iter().any(|marker| lower.contains(marker)) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+pub fn log_scroll_offset(
+    lines: &[String],
+    target: usize,
+    width: usize,
+    line_height: f32,
+    line_padding: f32,
+    lead: f32,
+) -> f32 {
+    let mut offset = 0.0;
+    for line in lines.iter().take(target.min(lines.len())) {
+        let rows = wrap_text(line, width).len().max(1) as f32;
+        offset += rows * line_height + line_padding;
+    }
+    (offset - lead).max(0.0)
+}
+
 pub fn fit_size(pixels: (u32, u32), max_width: f32, max_height: f32) -> (f32, f32) {
     if pixels.0 == 0 || pixels.1 == 0 {
         return (max_width, max_height);
@@ -631,7 +672,7 @@ pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
 }
 
 pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
-    let mut entries = Vec::new();
+    let mut entries: Vec<(String, bool)> = Vec::new();
     for module in &snapshot.failing_modules {
         for detail in &module.details {
             let result = detail.result.as_deref().unwrap_or("");
@@ -660,13 +701,16 @@ pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
                 block.push('\n');
                 block.push_str(text);
             }
-            entries.push(block);
+            entries.push((block, is_failure));
         }
     }
-    if entries.len() > limit {
+    if let Some(first_failure) = entries.iter().position(|(_, failed)| *failed) {
+        entries.drain(..first_failure);
+    } else if entries.len() > limit {
         entries.drain(..entries.len() - limit);
     }
-    entries
+    entries.truncate(limit);
+    entries.into_iter().map(|(block, _)| block).collect()
 }
 
 pub fn failing_screenshot_index(snapshot: &Snapshot) -> Option<usize> {
@@ -1414,6 +1458,74 @@ mod tests {
         assert_eq!(
             wall_text("one two", 4),
             vec!["one".to_string(), "two".to_string()]
+        );
+    }
+
+    #[test]
+    fn failure_line_prefers_strong_markers() {
+        let lines = vec![
+            "info timeout=10".to_string(),
+            "debug no change".to_string(),
+            "info # Test died: no candidate needle".to_string(),
+            "warn check_asserted_screen".to_string(),
+        ];
+        assert_eq!(find_failure_line(&lines), Some(2));
+        let weak = vec![
+            "debug progress".to_string(),
+            "[warn] backend mismatch".to_string(),
+        ];
+        assert_eq!(find_failure_line(&weak), Some(1));
+        let clean = vec!["all good".to_string()];
+        assert_eq!(find_failure_line(&clean), None);
+    }
+
+    #[test]
+    fn log_scroll_offset_counts_wrapped_rows() {
+        let lines = vec![
+            "first line".to_string(),
+            "a very long line that wraps into several rows".to_string(),
+            "Test died: needle mismatch".to_string(),
+        ];
+        let long_rows = wrap_text(&lines[1], 12).len() as f32;
+        let offset = log_scroll_offset(&lines, 2, 12, 16.0, 2.0, 4.0);
+        let expected = 16.0 + 2.0 + long_rows * 16.0 + 2.0 - 4.0;
+        assert_eq!(offset, expected);
+        assert_eq!(log_scroll_offset(&lines, 0, 12, 16.0, 2.0, 4.0), 0.0);
+        let third_rows = wrap_text(&lines[2], 12).len() as f32;
+        assert_eq!(
+            log_scroll_offset(&lines, 10, 12, 16.0, 2.0, 4.0),
+            16.0 + 2.0 + long_rows * 16.0 + 2.0 + third_rows * 16.0 + 2.0 - 4.0
+        );
+    }
+
+    #[test]
+    fn step_entries_start_at_first_failed_step() {
+        let mut snapshot = sample_snapshot();
+        if let Some(module) = snapshot.failing_modules.first_mut() {
+            module.details.insert(
+                0,
+                ocr_core::StepDetail {
+                    num: Some(1),
+                    result: Some("ok".to_string()),
+                    text_data: Some("early ok output".to_string()),
+                    ..Default::default()
+                },
+            );
+            module.details[1].num = Some(2);
+            module.details.push(ocr_core::StepDetail {
+                num: Some(3),
+                result: Some("ok".to_string()),
+                text_data: Some("late ok output".to_string()),
+                ..Default::default()
+            });
+        }
+        let entries = step_entries(&snapshot, 10);
+        assert!(entries[0].contains("[fail]"));
+        assert!(entries.iter().any(|entry| entry.contains("late ok output")));
+        assert!(
+            !entries
+                .iter()
+                .any(|entry| entry.contains("early ok output"))
         );
     }
 }

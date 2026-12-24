@@ -11,8 +11,9 @@ use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating};
 use crate::assets::{JobData, Jobs};
 use crate::cli::Config;
 use crate::model::{
-    MachineOutcome, cause_choices, drag_fraction_rect, fact_rows, fit_size, missing_reason_choices,
-    needle_for_screenshot, prompt_for_outcome, reveal_lines, severity_choices, wrap_text,
+    MachineOutcome, cause_choices, drag_fraction_rect, fact_rows, find_failure_line, fit_size,
+    log_scroll_offset, missing_reason_choices, needle_for_screenshot, prompt_for_outcome,
+    reveal_lines, severity_choices, wrap_text,
 };
 use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
 use crate::tasks::{TaskQueue, ensure_post_available};
@@ -48,6 +49,11 @@ pub const PANEL_BORDER: Color = Color::srgb(0.18, 0.35, 0.45);
 pub const BUTTON_BG: Color = Color::srgb(0.08, 0.16, 0.21);
 pub const BUTTON_SELECTED: Color = Color::srgb(0.12, 0.42, 0.32);
 pub const OVERLAY_BG: Color = Color::srgba(0.012, 0.018, 0.03, 0.95);
+pub const MARKER_BG: Color = Color::srgba(0.32, 0.42, 0.52, 0.45);
+const LOG_WRAP_CHARS: usize = 68;
+const STEP_WRAP_CHARS: usize = 68;
+const LOG_LINE_HEIGHT: f32 = 15.0;
+const LOG_LINE_GAP: f32 = 1.0;
 
 pub fn setup_ui_assets(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     let font = fonts.add(Font::from_bytes(
@@ -460,8 +466,8 @@ fn build_inspect(
                     Pickable::IGNORE,
                 ))
                 .with_children(|right| {
-                    build_log_panel(right, assets, job, inspect, 0.5);
-                    build_steps_panel(right, assets, job, 0.5);
+                    build_log_panel(right, assets, job, inspect);
+                    build_steps_panel(right, assets, job);
                 });
             });
 
@@ -894,20 +900,85 @@ fn build_facts_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, job: 
         });
 }
 
+fn spawn_log_line(
+    scroll: &mut ChildSpawnerCommands,
+    assets: &UiAssets,
+    text: String,
+    rows: usize,
+    background: Color,
+    color: Color,
+    click_line: Option<u32>,
+) {
+    let mut entity = scroll.spawn((
+        Node {
+            width: percent(100),
+            height: px(rows as f32 * LOG_LINE_HEIGHT),
+            flex_shrink: 0.0,
+            ..default()
+        },
+        BackgroundColor(background),
+        Pickable::default(),
+    ));
+    if let Some(line_number) = click_line {
+        entity.observe(
+            move |click: On<PointerClick>,
+                  jobs: Res<Jobs>,
+                  config: Res<Config>,
+                  mut state: ResMut<UiState>,
+                  tasks: Res<TaskQueue>| {
+                if click.button != PointerButton::Primary {
+                    return;
+                }
+                handle_action(
+                    UiAction::SelectLogLine(line_number),
+                    &jobs,
+                    &config,
+                    &mut state,
+                    &tasks,
+                );
+            },
+        );
+    }
+    entity.with_children(|row| {
+        row.spawn((
+            Text::new(text),
+            TextLayout::new(Justify::Left, LineBreak::NoWrap),
+            text_font(assets, 12.5),
+            TextColor(color),
+            Pickable::IGNORE,
+        ));
+    });
+}
+
 fn build_log_panel(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
     job: &JobData,
     inspect: &InspectState,
-    ratio: f32,
 ) {
     let source = job.log_sources.get(inspect.log_source);
     let title = source
         .map(|source| source.label.clone())
         .unwrap_or_else(|| "No log excerpt".to_string());
+    let marker = source.and_then(|source| find_failure_line(&source.lines));
+    let initial_scroll = match source {
+        Some(source) => marker
+            .map(|target| {
+                log_scroll_offset(
+                    &source.lines,
+                    target,
+                    LOG_WRAP_CHARS,
+                    LOG_LINE_HEIGHT,
+                    LOG_LINE_GAP,
+                    0.0,
+                )
+            })
+            .unwrap_or(0.0),
+        None => 0.0,
+    };
     parent
         .spawn((
-            panel_node(Val::Percent(ratio * 100.0), 1.0, FlexDirection::Column),
+            panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -920,6 +991,7 @@ fn build_log_panel(
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
                         column_gap: px(8),
+                        flex_shrink: 0.0,
                         ..default()
                     },
                     Pickable::IGNORE,
@@ -937,7 +1009,7 @@ fn build_log_panel(
                             },
                             job.log_sources.len()
                         ),
-                        14.0,
+                        13.5,
                         TEXT_ACCENT,
                     );
                     spawn_button(
@@ -953,25 +1025,36 @@ fn build_log_panel(
                     ScrollPane(PaneKind::Logs),
                     Node {
                         width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(1),
+                        row_gap: px(LOG_LINE_GAP),
                         ..default()
                     },
-                    ScrollPosition::default(),
+                    ScrollPosition(Vec2::new(0.0, initial_scroll)),
                 ))
                 .with_children(|scroll| {
                     if let Some(source) = source {
                         for (index, line) in source.lines.iter().enumerate() {
-                            let wrapped = wrap_text(line, 84).join("\n      ");
-                            scroll.spawn((
-                                Text::new(format!("{:>4}  {wrapped}", index + 1)),
-                                text_font(assets, 12.5),
-                                TextColor(Color::srgb(0.78, 0.86, 0.95)),
-                                Pickable::IGNORE,
-                            ));
+                            let wrapped = wrap_text(line, LOG_WRAP_CHARS);
+                            let rows = wrapped.len().max(1);
+                            let text = format!("{:>4}  {}", index + 1, wrapped.join("\n      "));
+                            let is_marker = marker == Some(index);
+                            spawn_log_line(
+                                scroll,
+                                assets,
+                                text,
+                                rows,
+                                if is_marker { MARKER_BG } else { Color::NONE },
+                                if is_marker {
+                                    Color::srgb(0.96, 0.99, 1.0)
+                                } else {
+                                    Color::srgb(0.78, 0.86, 0.95)
+                                },
+                                None,
+                            );
                         }
                     } else {
                         spawn_label(scroll, assets, "No log excerpt available", 14.0, TEXT_DIM);
@@ -980,15 +1063,10 @@ fn build_log_panel(
         });
 }
 
-fn build_steps_panel(
-    parent: &mut ChildSpawnerCommands,
-    assets: &UiAssets,
-    job: &JobData,
-    ratio: f32,
-) {
+fn build_steps_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, job: &JobData) {
     parent
         .spawn((
-            panel_node(Val::Percent(ratio * 100.0), 1.0, FlexDirection::Column),
+            panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -996,8 +1074,11 @@ fn build_steps_panel(
             spawn_label(
                 panel,
                 assets,
-                format!("STEP OUTPUT ({} entries, latest)", job.steps.len()),
-                14.0,
+                format!(
+                    "STEP OUTPUT ({} entries, from first failure)",
+                    job.steps.len()
+                ),
+                13.5,
                 TEXT_ACCENT,
             );
             panel
@@ -1005,6 +1086,7 @@ fn build_steps_panel(
                     ScrollPane(PaneKind::Steps),
                     Node {
                         width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
@@ -1018,14 +1100,24 @@ fn build_steps_panel(
                     if job.steps.is_empty() {
                         spawn_label(scroll, assets, "No step text output", 14.0, TEXT_DIM);
                     }
-                    for entry in &job.steps {
-                        let text = wrap_text(entry, 84).join("\n");
-                        scroll.spawn((
-                            Text::new(text),
-                            text_font(assets, 12.5),
-                            TextColor(Color::srgb(0.82, 0.88, 0.95)),
-                            Pickable::IGNORE,
-                        ));
+                    for (index, entry) in job.steps.iter().enumerate() {
+                        let wrapped = wrap_text(entry, STEP_WRAP_CHARS);
+                        let rows = wrapped.len().max(1);
+                        let text = wrapped.join("\n");
+                        let first_failure = index == 0 && entry.contains("[fail]");
+                        spawn_log_line(
+                            scroll,
+                            assets,
+                            text,
+                            rows,
+                            if first_failure {
+                                MARKER_BG
+                            } else {
+                                Color::NONE
+                            },
+                            Color::srgb(0.82, 0.88, 0.95),
+                            None,
+                        );
                     }
                 });
         });
@@ -1437,6 +1529,22 @@ fn build_judge_log_panel(
     let title = source
         .map(|source| source.label.clone())
         .unwrap_or_else(|| "No log excerpt".to_string());
+    let marker = source.and_then(|source| find_failure_line(&source.lines));
+    let initial_scroll = match source {
+        Some(source) => marker
+            .map(|target| {
+                log_scroll_offset(
+                    &source.lines,
+                    target,
+                    LOG_WRAP_CHARS,
+                    LOG_LINE_HEIGHT,
+                    LOG_LINE_GAP,
+                    0.0,
+                )
+            })
+            .unwrap_or(0.0),
+        None => 0.0,
+    };
     parent
         .spawn((
             panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
@@ -1452,6 +1560,7 @@ fn build_judge_log_panel(
                         justify_content: JustifyContent::SpaceBetween,
                         align_items: AlignItems::Center,
                         column_gap: px(8),
+                        flex_shrink: 0.0,
                         ..default()
                     },
                     Pickable::IGNORE,
@@ -1469,7 +1578,7 @@ fn build_judge_log_panel(
                             },
                             job.log_sources.len()
                         ),
-                        14.0,
+                        13.5,
                         TEXT_ACCENT,
                     );
                     spawn_button(
@@ -1485,22 +1594,21 @@ fn build_judge_log_panel(
                     ScrollPane(PaneKind::Logs),
                     Node {
                         width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(1),
+                        row_gap: px(LOG_LINE_GAP),
                         ..default()
                     },
-                    ScrollPosition::default(),
+                    ScrollPosition(Vec2::new(0.0, initial_scroll)),
                 ))
                 .with_children(|scroll| {
                     if let Some(source) = source {
                         let range = match (judge.log_anchor, judge.log_focus) {
                             (Some(anchor), Some(focus)) => {
-                                let start = anchor.min(focus);
-                                let end = anchor.max(focus);
-                                Some((start, end))
+                                Some((anchor.min(focus), anchor.max(focus)))
                             }
                             _ => None,
                         };
@@ -1510,66 +1618,33 @@ fn build_judge_log_panel(
                                 && range.is_some_and(|(start, end)| {
                                     line_number >= start && line_number <= end
                                 });
-                            let wrapped = wrap_text(line, 80).join("\n      ");
-                            let text = format!("{:>4}  {wrapped}", index + 1);
-                            if clickable {
-                                scroll
-                                    .spawn((
-                                        Node {
-                                            width: percent(100),
-                                            padding: UiRect {
-                                                left: px(3),
-                                                right: px(3),
-                                                top: px(1),
-                                                bottom: px(1),
-                                            },
-                                            ..default()
-                                        },
-                                        BackgroundColor(if selected {
-                                            Color::srgba(0.9, 0.48, 0.16, 0.45)
-                                        } else {
-                                            Color::NONE
-                                        }),
-                                        Pickable::default(),
-                                    ))
-                                    .observe(
-                                        move |click: On<PointerClick>,
-                                              jobs: Res<Jobs>,
-                                              config: Res<Config>,
-                                              mut state: ResMut<UiState>,
-                                              tasks: Res<TaskQueue>| {
-                                            if click.button != PointerButton::Primary {
-                                                return;
-                                            }
-                                            handle_action(
-                                                UiAction::SelectLogLine(line_number),
-                                                &jobs,
-                                                &config,
-                                                &mut state,
-                                                &tasks,
-                                            );
-                                        },
-                                    )
-                                    .with_children(|row| {
-                                        row.spawn((
-                                            Text::new(text),
-                                            text_font(assets, 12.5),
-                                            TextColor(if selected {
-                                                Color::srgb(1.0, 0.95, 0.85)
-                                            } else {
-                                                Color::srgb(0.78, 0.86, 0.95)
-                                            }),
-                                            Pickable::IGNORE,
-                                        ));
-                                    });
+                            let wrapped = wrap_text(line, LOG_WRAP_CHARS);
+                            let rows = wrapped.len().max(1);
+                            let text = format!("{:>4}  {}", index + 1, wrapped.join("\n      "));
+                            let is_marker = marker == Some(index);
+                            let background = if selected {
+                                Color::srgba(0.9, 0.48, 0.16, 0.45)
+                            } else if is_marker {
+                                MARKER_BG
                             } else {
-                                scroll.spawn((
-                                    Text::new(text),
-                                    text_font(assets, 12.5),
-                                    TextColor(Color::srgb(0.78, 0.86, 0.95)),
-                                    Pickable::IGNORE,
-                                ));
-                            }
+                                Color::NONE
+                            };
+                            let color = if selected {
+                                Color::srgb(1.0, 0.95, 0.85)
+                            } else if is_marker {
+                                Color::srgb(0.96, 0.99, 1.0)
+                            } else {
+                                Color::srgb(0.78, 0.86, 0.95)
+                            };
+                            spawn_log_line(
+                                scroll,
+                                assets,
+                                text,
+                                rows,
+                                background,
+                                color,
+                                if clickable { Some(line_number) } else { None },
+                            );
                         }
                     } else {
                         spawn_label(scroll, assets, "No log excerpt available", 14.0, TEXT_DIM);
