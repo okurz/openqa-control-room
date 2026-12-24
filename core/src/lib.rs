@@ -19,7 +19,7 @@ pub use export::{AuditedDataset, Conflict, ExportResult, export_agreed_judgments
 pub use judgment::{
     CauseRating, EvidenceMark, GateRating, Judgment, JudgmentSession,
     POINTS_COMPLETED_AND_EVIDENCED, Phase, Rating, ReasonRating, SessionError, append_judgment,
-    load_judgments, score,
+    load_judgments, load_judgments_lenient, score,
 };
 pub use snapshot::{
     FailingModule, FetchOptions, FetchSummary, NeedleArea, NeedleCandidate, Snapshot, StepDetail,

@@ -584,11 +584,13 @@ impl CommentIds {
             .insert(Self::key(host, player, job_id), comment_id);
     }
 
-    pub fn load(path: &Path) -> Self {
-        fs::read_to_string(path)
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text)
+                .map_err(|error| format!("invalid comment id sidecar: {error}")),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     pub fn save(&self, path: &Path) -> io::Result<()> {
@@ -596,7 +598,15 @@ impl CommentIds {
             fs::create_dir_all(parent)?;
         }
         let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        fs::write(path, format!("{text}\n"))
+        let mut temp_os = path.as_os_str().to_os_string();
+        temp_os.push(".tmp");
+        let temp_path = PathBuf::from(temp_os);
+        fs::write(&temp_path, format!("{text}\n"))?;
+        if let Err(error) = fs::rename(&temp_path, path) {
+            let _ = fs::remove_file(&temp_path);
+            return Err(error);
+        }
+        Ok(())
     }
 }
 
@@ -1520,12 +1530,15 @@ mod tests {
     fn comment_ids_roundtrip_and_sidecar_path() {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("state/comments.json");
-        let mut ids = CommentIds::load(&path);
+        let mut ids = CommentIds::load(&path).expect("load missing");
         assert_eq!(ids.get("https://o3/", "alice", 42), None);
         ids.set("https://o3/", "alice", 42, 9);
         assert_eq!(ids.get("https://o3", "alice", 42), Some(9));
         ids.save(&path).expect("save");
-        let loaded = CommentIds::load(&path);
+        let mut temp = path.as_os_str().to_os_string();
+        temp.push(".tmp");
+        assert!(!PathBuf::from(temp).exists());
+        let loaded = CommentIds::load(&path).expect("load saved");
         assert_eq!(loaded.get("https://o3", "alice", 42), Some(9));
         assert_eq!(
             comments_sidecar_path(Path::new("/tmp/judgments.jsonl")),
@@ -1533,7 +1546,9 @@ mod tests {
         );
         let broken = dir.path().join("broken.json");
         fs::write(&broken, "{").expect("write");
-        assert!(CommentIds::load(&broken).entries.is_empty());
+        assert!(CommentIds::load(&broken).is_err());
+        assert_eq!(fs::read_to_string(&broken).unwrap(), "{");
+        assert!(CommentIds::load(dir.path()).is_err());
     }
 
     #[test]

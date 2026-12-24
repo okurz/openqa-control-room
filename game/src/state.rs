@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use bevy::prelude::*;
 use ocr_core::{
     Cause, Evidence, EvidenceMark, GateRating, Judgment, JudgmentSession, LlmComment,
-    MissingReason, Phase, ReasonRating, Severity, append_judgment, load_judgments,
+    MissingReason, Phase, ReasonRating, Severity, append_judgment, load_judgments_lenient,
     render_judgment_comment,
 };
 use serde::{Deserialize, Serialize};
@@ -243,6 +243,7 @@ pub struct UiState {
     pub pending_post: Option<PostRequest>,
     pub post_in_flight: bool,
     pub progress: ProgressStore,
+    pub comment_ids_writable: bool,
 }
 
 impl Default for UiState {
@@ -261,12 +262,23 @@ impl Default for UiState {
             pending_post: None,
             post_in_flight: false,
             progress: ProgressStore::default(),
+            comment_ids_writable: true,
         }
     }
 }
 
 pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
-    let judgments = load_judgments(&config.judgments_path).unwrap_or_default();
+    let mut warnings = Vec::new();
+    let judgments = match load_judgments_lenient(&config.judgments_path) {
+        Ok((judgments, judgment_warnings)) => {
+            warnings.extend(judgment_warnings);
+            judgments
+        }
+        Err(error) => {
+            warnings.push(format!("Warning: could not read judgments: {error}"));
+            Vec::new()
+        }
+    };
     let defects = existing_job_defects(&judgments, &config.player);
     state.outcomes = jobs
         .items
@@ -285,8 +297,19 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
         .count();
     state.cases_left = jobs.len().saturating_sub(judged);
     state.score = score_for_player(&judgments, &config.player);
-    state.comment_ids = CommentIds::load(&comments_sidecar_path(&config.judgments_path));
-    let mut warnings = Vec::new();
+    match CommentIds::load(&comments_sidecar_path(&config.judgments_path)) {
+        Ok(ids) => {
+            state.comment_ids = ids;
+            state.comment_ids_writable = true;
+        }
+        Err(error) => {
+            state.comment_ids = CommentIds::default();
+            state.comment_ids_writable = false;
+            warnings.push(format!(
+                "Warning: could not read comment id sidecar: {error}"
+            ));
+        }
+    }
     match ProgressStore::load(&progress_sidecar_path(&config.judgments_path)) {
         Ok(progress) => state.progress = progress,
         Err(error) => {
@@ -747,9 +770,13 @@ pub fn apply_post_result(
                 .set(&finished.host, &finished.player, finished.job_id, id);
             let mut save_note = String::new();
             if config.persist {
-                let path = comments_sidecar_path(&config.judgments_path);
-                if let Err(error) = state.comment_ids.save(&path) {
-                    save_note = format!(" (could not save comment id: {error})");
+                if state.comment_ids_writable {
+                    let path = comments_sidecar_path(&config.judgments_path);
+                    if let Err(error) = state.comment_ids.save(&path) {
+                        save_note = format!(" (could not save comment id: {error})");
+                    }
+                } else {
+                    save_note = " (comment id sidecar unreadable; not overwritten)".to_string();
                 }
             }
             state.status = format!(
@@ -1849,7 +1876,11 @@ mod tests {
         assert!(state.status.starts_with("Posted comment 88"));
         let sidecar = comments_sidecar_path(&path);
         assert_eq!(
-            CommentIds::load(&sidecar).get("http://localhost:9999", "alice", 42),
+            CommentIds::load(&sidecar).expect("load sidecar").get(
+                "http://localhost:9999",
+                "alice",
+                42
+            ),
             Some(88)
         );
         let mut updated = finished.clone();
@@ -2199,5 +2230,72 @@ mod tests {
                 end_line: 2,
             }) if file == "excerpt:autoinst-log.txt"
         ));
+    }
+
+    #[test]
+    fn corrupt_judgment_and_comment_sidecar_keep_good_data_and_warn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("judgments.jsonl");
+        let sidecar = comments_sidecar_path(&path);
+        let judgment = Judgment {
+            job_id: 42,
+            test_name: "jeos".to_string(),
+            player: "alice".to_string(),
+            definitions_version: "1".to_string(),
+            blind_cause: Cause::Product,
+            cause: Cause::Product,
+            evidence: Evidence::Decisive,
+            evidence_mark: Some(EvidenceMark::LogLineRange {
+                file: "autoinst-log.txt".to_string(),
+                start_line: 1,
+                end_line: 1,
+            }),
+            missing_reason: None,
+            severity: Severity::Critical,
+            cause_rating: CauseRating::DisagreeKeep,
+            bisect: GateRating::Right,
+            restart: GateRating::Right,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        };
+        ocr_core::append_judgment(&path, &judgment).expect("append");
+        let mut text = fs::read_to_string(&path).expect("read");
+        text.push_str("not json\n");
+        fs::write(&path, text).expect("write");
+        fs::write(&sidecar, "{broken").expect("write sidecar");
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let jobs = sample_jobs();
+        let mut state = UiState::default();
+        initialize_state(&config, &jobs, &mut state);
+        assert_eq!(state.outcomes, vec![MachineOutcome::Alarm]);
+        assert!(state.status.contains("skipped corrupt judgment"));
+        assert!(state.status.contains("comment id sidecar"));
+        assert!(!state.comment_ids_writable);
+        let fallback = apply_post_result(
+            PostFinished {
+                host: "http://localhost:9999".to_string(),
+                player: "alice".to_string(),
+                job_id: 42,
+                comment: "comment".to_string(),
+                url: "https://example.test/tests/42".to_string(),
+                result: PostResult::Posted {
+                    id: 99,
+                    updated: false,
+                },
+            },
+            &config,
+            &mut state,
+        );
+        assert!(fallback.is_none());
+        assert_eq!(fs::read_to_string(&sidecar).unwrap(), "{broken");
+        assert!(state.status.contains("not overwritten"));
     }
 }

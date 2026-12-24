@@ -420,10 +420,10 @@ impl JudgmentSession {
 }
 
 pub fn append_judgment(path: &Path, judgment: &Judgment) -> Result<(), Error> {
-    let line = serde_json::to_string(judgment)?;
+    let mut line = serde_json::to_string(judgment)?;
+    line.push('\n');
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())?;
-    file.write_all(b"\n")?;
     Ok(())
 }
 
@@ -438,4 +438,29 @@ pub fn load_judgments(path: &Path) -> Result<Vec<Judgment>, Error> {
         judgments.push(serde_json::from_str(line)?);
     }
     Ok(judgments)
+}
+
+pub fn load_judgments_lenient(path: &Path) -> Result<(Vec<Judgment>, Vec<String>), Error> {
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let mut judgments = Vec::new();
+    let mut warnings = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match serde_json::from_str::<Judgment>(line) {
+            Ok(judgment) => judgments.push(judgment),
+            Err(error) => warnings.push(format!(
+                "Warning: skipped corrupt judgment on line {}: {error}",
+                index + 1
+            )),
+        }
+    }
+    Ok((judgments, warnings))
 }

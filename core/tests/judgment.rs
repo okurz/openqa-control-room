@@ -501,3 +501,26 @@ fn refuses_skip_after_reveal() {
     complete.rate(rating()).unwrap();
     assert_eq!(complete.skip(), Err(SessionError::AlreadyFinished));
 }
+
+#[test]
+fn lenient_load_keeps_good_lines_and_reports_corrupt_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("judgments.jsonl");
+    let judgment = session_at_rating().rate(rating()).unwrap();
+    append_judgment(&path, &judgment).unwrap();
+    fs::write(
+        &path,
+        format!("{}not json\n\n", fs::read_to_string(&path).unwrap()),
+    )
+    .unwrap();
+    let (loaded, warnings) = load_judgments_lenient(&path).unwrap();
+    assert_eq!(loaded, vec![judgment]);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("line 2"));
+    let missing = dir.path().join("missing.jsonl");
+    let (loaded, warnings) = load_judgments_lenient(&missing).unwrap();
+    assert!(loaded.is_empty());
+    assert!(warnings.is_empty());
+    let err_path = dir.path();
+    assert!(load_judgments_lenient(err_path).is_err());
+}
