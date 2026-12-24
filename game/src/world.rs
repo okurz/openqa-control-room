@@ -39,7 +39,7 @@ impl Default for PlayerState {
 }
 
 #[derive(Component)]
-pub struct MachineLabel {
+pub struct WorldLabel {
     pub job: usize,
     pub test_name: String,
     pub job_id: u64,
@@ -342,31 +342,6 @@ pub fn setup_world(
                     MeshMaterial3d(machine_dark.clone()),
                     Transform::from_xyz(0.55, 2.7, 0.25),
                 ));
-                let test_name = snapshot
-                    .test
-                    .clone()
-                    .unwrap_or_else(|| snapshot.name.clone());
-                parent.spawn((
-                    MachineLabel {
-                        job: index,
-                        test_name: test_name.clone(),
-                        job_id: snapshot.job_id,
-                        applied: MachineOutcome::Fire,
-                    },
-                    Text2d::new(machine_label(
-                        &test_name,
-                        snapshot.job_id,
-                        MachineOutcome::Fire,
-                    )),
-                    TextFont {
-                        font: ui_assets.font.clone().into(),
-                        font_size: FontSize::Px(42.0),
-                        ..default()
-                    },
-                    TextColor(Color::srgb(0.82, 0.92, 1.0)),
-                    TextLayout::justify(Justify::Center),
-                    Transform::from_xyz(0.0, 3.55, 0.3).with_scale(Vec3::splat(0.0052)),
-                ));
             });
 
         let seed = index as f32 * 1.37;
@@ -436,6 +411,64 @@ pub fn setup_world(
                 ));
             });
     }
+
+    commands
+        .spawn((
+            WorldLabelRoot,
+            GlobalZIndex(0),
+            Node {
+                position_type: PositionType::Absolute,
+                left: px(0),
+                top: px(0),
+                width: percent(100),
+                height: percent(100),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|root| {
+            for (index, job) in jobs.items.iter().enumerate() {
+                let snapshot = &job.snapshot;
+                let test_name = snapshot
+                    .test
+                    .clone()
+                    .unwrap_or_else(|| snapshot.name.clone());
+                root.spawn((
+                    WorldLabel {
+                        job: index,
+                        test_name: test_name.clone(),
+                        job_id: snapshot.job_id,
+                        applied: MachineOutcome::Fire,
+                    },
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: px(0),
+                        top: px(0),
+                        padding: px(5).all(),
+                        border: px(1).all(),
+                        border_radius: BorderRadius::all(px(4)),
+                        width: px(100),
+                        height: px(30),
+                        ..default()
+                    },
+                    BackgroundColor(Color::srgba(0.02, 0.03, 0.045, 0.78)),
+                    BorderColor::all(outcome_color(MachineOutcome::Fire)),
+                    Text::new(machine_label(
+                        &test_name,
+                        snapshot.job_id,
+                        MachineOutcome::Fire,
+                    )),
+                    TextFont {
+                        font: ui_assets.font.clone().into(),
+                        font_size: FontSize::Px(12.5),
+                        ..default()
+                    },
+                    TextColor(outcome_color(MachineOutcome::Fire)),
+                    TextLayout::justify(Justify::Center),
+                    Pickable::IGNORE,
+                ));
+            }
+        });
 
     commands.spawn((
         FirstPersonCamera,
@@ -653,7 +686,6 @@ pub fn update_world_effects(
     mut particles: Query<(&FireParticle, &mut Transform, &mut Visibility), Without<AlarmBeam>>,
     mut beams: Query<(&AlarmBeam, &mut Transform, &mut Visibility), Without<FireParticle>>,
     mut beacon_query: Query<(&mut StatusBeacon, &mut MeshMaterial3d<StandardMaterial>)>,
-    mut labels: Query<(&mut MachineLabel, &mut Text2d)>,
 ) {
     let elapsed = time.elapsed_secs();
     for (particle, mut transform, mut visibility) in &mut particles {
@@ -717,7 +749,38 @@ pub fn update_world_effects(
             material.0 = beacons.handle(outcome);
         }
     }
-    for (mut label, mut text) in &mut labels {
+}
+
+#[derive(Component)]
+pub struct WorldLabelRoot;
+
+fn outcome_color(outcome: MachineOutcome) -> Color {
+    match outcome {
+        MachineOutcome::Fire => Color::srgb(1.0, 0.62, 0.25),
+        MachineOutcome::Alarm => Color::srgb(1.0, 0.28, 0.25),
+        MachineOutcome::Smoke => Color::srgb(1.0, 0.82, 0.35),
+        MachineOutcome::Safe => Color::srgb(0.45, 1.0, 0.6),
+    }
+}
+
+pub fn update_world_labels(
+    camera_query: Query<(&Camera, &GlobalTransform), With<FirstPersonCamera>>,
+    jobs: Res<Jobs>,
+    state: Res<UiState>,
+    mut labels: Query<(
+        &mut WorldLabel,
+        &mut Node,
+        &mut Text,
+        &mut TextColor,
+        &mut BorderColor,
+    )>,
+) {
+    let Ok((camera, camera_transform)) = camera_query.single() else {
+        return;
+    };
+    let positions = machine_positions(&jobs);
+    let overlay_open = !matches!(state.overlay, Overlay::None);
+    for (mut label, mut node, mut text, mut color, mut border) in &mut labels {
         let outcome = state
             .outcomes
             .get(label.job)
@@ -726,6 +789,33 @@ pub fn update_world_effects(
         if label.applied != outcome {
             label.applied = outcome;
             **text = machine_label(&label.test_name, label.job_id, outcome);
+            let tint = outcome_color(outcome);
+            color.0 = tint;
+            *border = BorderColor::all(tint);
         }
+        if overlay_open {
+            node.display = Display::None;
+            continue;
+        }
+        let Some(position) = positions.get(label.job).copied() else {
+            node.display = Display::None;
+            continue;
+        };
+        let world = Vec3::new(position[0], 3.15, position[2] + 0.2);
+        let Ok(screen) = camera.world_to_viewport(camera_transform, world) else {
+            node.display = Display::None;
+            continue;
+        };
+        if screen.x < -80.0 || screen.x > 1360.0 || screen.y < -40.0 || screen.y > 840.0 {
+            node.display = Display::None;
+            continue;
+        }
+        let (left, top, width, height) =
+            crate::model::ui_label_box((screen.x, screen.y), &text.0, 7.6, 15.0);
+        node.display = Display::Flex;
+        node.left = px(left);
+        node.top = px(top);
+        node.width = px(width);
+        node.height = px(height);
     }
 }

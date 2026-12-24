@@ -10,7 +10,9 @@ use ocr_game::ui::{
     ScreenshotState, drive_screenshot, handle_action_keys, rebuild_ui, scroll_panes,
     setup_ui_assets, setup_ui_root, update_drag_overlay,
 };
-use ocr_game::world::{PlayerState, setup_world, update_player_and_target, update_world_effects};
+use ocr_game::world::{
+    PlayerState, setup_world, update_player_and_target, update_world_effects, update_world_labels,
+};
 
 fn main() {
     let args = Args::parse();
@@ -52,6 +54,7 @@ fn main() {
                 update_player_and_target,
                 handle_action_keys,
                 update_world_effects,
+                update_world_labels,
                 scroll_panes,
                 update_drag_overlay,
                 rebuild_ui,

@@ -66,7 +66,13 @@ pub fn score_for_player(judgments: &[Judgment], player: &str) -> u32 {
 
 pub fn machine_label(test_name: &str, job_id: u64, outcome: MachineOutcome) -> String {
     let title = wrap_text(test_name, 18).join("\n");
-    format!("{title}\n#{job_id} · {}", outcome.label())
+    let short = match outcome {
+        MachineOutcome::Fire => "UNJUDGED · FIRE",
+        MachineOutcome::Alarm => "ALARM",
+        MachineOutcome::Smoke => "UNPROVEN · SMOKE",
+        MachineOutcome::Safe => "CLEAR",
+    };
+    format!("{title}\n#{job_id} · {short}")
 }
 
 pub fn layout_positions(
@@ -173,6 +179,23 @@ pub fn blocked_by_machine(position: [f32; 2], machines: &[[f32; 3]], radius: f32
 
 pub fn wall_text(text: &str, max_chars: usize) -> Vec<String> {
     wrap_text(text, max_chars)
+}
+
+pub fn ui_label_box(
+    anchor: (f32, f32),
+    text: &str,
+    char_width: f32,
+    line_height: f32,
+) -> (f32, f32, f32, f32) {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let max_chars = lines
+        .iter()
+        .map(|line| line.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = (max_chars as f32 * char_width + 14.0).max(40.0);
+    let height = (lines.len().max(1) as f32 * line_height + 10.0).max(24.0);
+    (anchor.0 - width / 2.0, anchor.1 - height, width, height)
 }
 
 pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
@@ -863,6 +886,10 @@ mod tests {
             "SMOKE — unproven, NOT safe"
         );
         assert!(outcome_hint(MachineOutcome::Alarm).contains("alarm"));
+        let label = machine_label("very-long-test-name", 42, MachineOutcome::Smoke);
+        assert!(label.contains("#42"));
+        assert!(label.contains("SMOKE"));
+        assert!(!label.contains("CLEAR"));
     }
 
     #[test]
@@ -930,6 +957,18 @@ mod tests {
         let machines = vec![[0.0, 0.0, 0.0]];
         assert!(blocked_by_machine([0.0, 0.0], &machines, 0.5));
         assert!(!blocked_by_machine([3.0, 0.0], &machines, 0.5));
+    }
+
+    #[test]
+    fn ui_label_box_centers_above_anchor() {
+        let (left, top, width, height) = ui_label_box((100.0, 200.0), "ab\ncdef", 8.0, 16.0);
+        assert_eq!(width, 4.0 * 8.0 + 14.0);
+        assert_eq!(height, 2.0 * 16.0 + 10.0);
+        assert_eq!(left, 100.0 - width / 2.0);
+        assert_eq!(top, 200.0 - height);
+        let (_, _, min_width, min_height) = ui_label_box((0.0, 0.0), "", 8.0, 16.0);
+        assert_eq!(min_width, 40.0);
+        assert_eq!(min_height, 26.0);
     }
 
     #[test]

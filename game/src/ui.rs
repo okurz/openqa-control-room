@@ -58,6 +58,7 @@ pub fn setup_ui_assets(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) 
 pub fn setup_ui_root(mut commands: Commands) {
     commands.spawn((
         UiRoot,
+        GlobalZIndex(10),
         Node {
             width: percent(100),
             height: percent(100),
