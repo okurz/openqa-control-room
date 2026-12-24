@@ -982,12 +982,14 @@ pub fn needle_area_rect(
 }
 
 pub fn needle_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Option<usize> {
-    for module in &snapshot.failing_modules {
-        for detail in module.details.iter().rev() {
-            if let Some(file) = detail.needle_image_file.as_deref()
-                && let Some(index) = snapshot.needle_images.iter().position(|item| item == file)
-            {
-                return Some(index);
+    if let Some(shot) = snapshot.screenshots.get(shot_index) {
+        for module in &snapshot.failing_modules {
+            for detail in &module.details {
+                if detail.screenshot_file.as_deref() != Some(shot.as_str()) {
+                    continue;
+                }
+                let file = detail.needle_image_file.as_deref()?;
+                return snapshot.needle_images.iter().position(|item| item == file);
             }
         }
     }
@@ -2001,5 +2003,32 @@ mod tests {
         assert_eq!(areas_for_screenshot(&snapshot, 1).len(), 1);
         assert!(areas_for_screenshot(&snapshot, 0).is_empty());
         assert!(areas_for_screenshot(&snapshot, 99).is_empty());
+    }
+
+    #[test]
+    fn needle_follows_owning_step_per_screenshot() {
+        let mut snapshot = sample_snapshot();
+        if let Some(module) = snapshot.failing_modules.first_mut() {
+            module.details = vec![
+                ocr_core::StepDetail {
+                    screenshot_file: Some("screenshots/boot-1.png".to_string()),
+                    needle_image_file: Some("needles/a.png".to_string()),
+                    ..Default::default()
+                },
+                ocr_core::StepDetail {
+                    screenshot_file: Some("screenshots/boot-2.png".to_string()),
+                    needle_image_file: Some("needles/boot.png".to_string()),
+                    ..Default::default()
+                },
+            ];
+        }
+        assert_eq!(needle_for_screenshot(&snapshot, 0), Some(0));
+        assert_eq!(needle_for_screenshot(&snapshot, 1), Some(1));
+        if let Some(module) = snapshot.failing_modules.first_mut() {
+            module.details[0].needle_image_file = None;
+        }
+        assert_eq!(needle_for_screenshot(&snapshot, 0), None);
+        assert_eq!(needle_for_screenshot(&snapshot, 1), Some(1));
+        assert_eq!(needle_for_screenshot(&snapshot, 9), Some(1));
     }
 }
