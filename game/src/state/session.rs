@@ -269,6 +269,8 @@ pub(super) fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
                 y,
                 width,
                 height,
+                module: None,
+                step: None,
             }
         })
     });

@@ -50,6 +50,10 @@ pub enum EvidenceMark {
         y: u32,
         width: u32,
         height: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        module: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        step: Option<u64>,
     },
 }
 

@@ -73,6 +73,8 @@ fn walks_infrastructure_yes_with_evidence_and_reveals_after_blind_phase() {
             y: 0,
             width: 10,
             height: 20,
+            module: None,
+            step: None,
         })
         .unwrap();
     session.choose_severity(Severity::Critical).unwrap();
@@ -316,6 +318,8 @@ fn rejects_invalid_evidence_marks() {
             y: 0,
             width: 1,
             height: 1,
+            module: None,
+            step: None,
         },
         EvidenceMark::ScreenshotRegion {
             screenshot: "a.png".to_string(),
@@ -323,6 +327,8 @@ fn rejects_invalid_evidence_marks() {
             y: 0,
             width: 0,
             height: 1,
+            module: None,
+            step: None,
         },
         EvidenceMark::ScreenshotRegion {
             screenshot: "a.png".to_string(),
@@ -330,6 +336,8 @@ fn rejects_invalid_evidence_marks() {
             y: 0,
             width: 1,
             height: 0,
+            module: None,
+            step: None,
         },
     ];
     for mark in invalid_logs {
@@ -428,10 +436,42 @@ fn serializes_rating_helpers_and_evidence_marks() {
         y: 2,
         width: 3,
         height: 4,
+        module: None,
+        step: None,
     };
     let json = serde_json::to_string(&mark).unwrap();
     assert!(json.contains("screenshot_region"));
     assert_eq!(serde_json::from_str::<EvidenceMark>(&json).unwrap(), mark);
+    let legacy =
+        r#"{"type":"screenshot_region","screenshot":"old.png","x":1,"y":2,"width":3,"height":4}"#;
+    assert_eq!(
+        serde_json::from_str::<EvidenceMark>(legacy).unwrap(),
+        EvidenceMark::ScreenshotRegion {
+            screenshot: "old.png".to_string(),
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+            module: None,
+            step: None,
+        }
+    );
+    let with_location = EvidenceMark::ScreenshotRegion {
+        screenshot: "a.png".to_string(),
+        x: 1,
+        y: 2,
+        width: 3,
+        height: 4,
+        module: Some("boot".to_string()),
+        step: Some(7),
+    };
+    let located = serde_json::to_string(&with_location).unwrap();
+    assert!(located.contains("\"module\":\"boot\""));
+    assert!(located.contains("\"step\":7"));
+    assert_eq!(
+        serde_json::from_str::<EvidenceMark>(&located).unwrap(),
+        with_location
+    );
     let rating = Rating {
         cause: CauseRating::Revised(Cause::Product),
         bisect: GateRating::Right,

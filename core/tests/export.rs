@@ -345,6 +345,8 @@ fn judgment_product_defect_matches_export_values() {
         y: 2,
         width: 3,
         height: 4,
+        module: None,
+        step: None,
     };
 }
 

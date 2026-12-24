@@ -258,8 +258,13 @@ pub(super) fn build_phase_card(
                             y,
                             width,
                             height,
+                            module,
+                            step,
                         }) => format!(
-                            "Selected: {screenshot} region x={x} y={y} w={width} h={height}"
+                            "Selected: {screenshot} region x={x} y={y} w={width} h={height} ({}, step {})",
+                            module.as_deref().unwrap_or("?"),
+                            step.map(|value| value.to_string())
+                                .unwrap_or_else(|| "?".to_string())
                         ),
                         None => "No evidence selected yet.".to_string(),
                     };
