@@ -300,31 +300,35 @@ pub(super) fn build_timeline_panel(
             BorderColor::all(PANEL_BORDER),
         ))
         .with_children(|panel| {
+            spawn_label(
+                panel,
+                assets,
+                format!(
+                    "MODULES {}/{} — scroll sideways for more",
+                    (current_module + 1).min(modules.len()),
+                    modules.len()
+                ),
+                10.5,
+                TEXT_ACCENT,
+            );
             panel
                 .spawn((
+                    ScrollPane(PaneKind::Timeline),
                     Node {
                         width: percent(100),
+                        height: px(24),
+                        overflow: Overflow::scroll_x(),
                         flex_direction: FlexDirection::Row,
-                        flex_wrap: FlexWrap::Wrap,
+                        flex_wrap: FlexWrap::NoWrap,
                         align_items: AlignItems::Center,
                         column_gap: px(4),
-                        row_gap: px(2),
+                        flex_shrink: 0.0,
                         ..default()
                     },
-                    Pickable::IGNORE,
+                    ScrollPosition::default(),
+                    Pickable::default(),
                 ))
                 .with_children(|row| {
-                    spawn_label(
-                        row,
-                        assets,
-                        format!(
-                            "MODULES {}/{}",
-                            (current_module + 1).min(modules.len()),
-                            modules.len()
-                        ),
-                        10.5,
-                        TEXT_ACCENT,
-                    );
                     for (index, module) in modules.iter().enumerate() {
                         spawn_chip(
                             row,

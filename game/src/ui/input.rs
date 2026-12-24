@@ -67,6 +67,12 @@ pub fn scroll_panes(
         if pane.0 != target {
             continue;
         }
+        if pane.0 == PaneKind::Timeline {
+            let content = computed.content_size().x * computed.inverse_scale_factor();
+            let viewport = computed.size().x * computed.inverse_scale_factor();
+            position.x = crate::model::clamped_scroll(position.x, delta, content, viewport);
+            continue;
+        }
         let content = computed.content_size().y * computed.inverse_scale_factor();
         let viewport = computed.size().y * computed.inverse_scale_factor();
         position.y = crate::model::clamped_scroll(position.y, delta, content, viewport);

@@ -25,6 +25,7 @@ use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneKind {
     Logs,
+    Timeline,
     Steps,
     Facts,
     Reveal,
