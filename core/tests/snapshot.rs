@@ -1,0 +1,495 @@
+use ocr_core::client::{HistoryJob, OpenQaClient};
+use ocr_core::snapshot::*;
+use ocr_core::taxonomy::Novelty;
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+const COMMENTS: &str = include_str!("fixtures/comments_6414862.json");
+const DETAILS: &str = include_str!("fixtures/details_6414862.json");
+const HISTORY: &str = include_str!("fixtures/history_6414862.json");
+const JOBS: &str = include_str!("fixtures/jobs_list.json");
+const LOG_TAIL: &str = include_str!("fixtures/autoinst_log_tail.txt");
+
+struct MockServer {
+    url: String,
+    requests: Arc<Mutex<Vec<String>>>,
+}
+
+impl MockServer {
+    fn start(
+        handler: impl Fn(&str) -> (u16, Vec<u8>, &'static str) + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Arc::clone(&requests);
+        let handler = Arc::new(handler);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else {
+                    break;
+                };
+                let mut buffer = Vec::new();
+                let mut chunk = [0_u8; 1024];
+                loop {
+                    let count = stream.read(&mut chunk).unwrap();
+                    if count == 0 {
+                        break;
+                    }
+                    buffer.extend_from_slice(&chunk[..count]);
+                    if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buffer).to_string();
+                let path = head
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("")
+                    .to_string();
+                recorded.lock().unwrap().push(path.clone());
+                let (status, body, content_type) = handler(&path);
+                let head = format!(
+                    "HTTP/1.1 {status} OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(&body).unwrap();
+                stream.flush().unwrap();
+            }
+        });
+        Self {
+            url: format!("http://{address}"),
+            requests,
+        }
+    }
+}
+
+fn fixture_server() -> MockServer {
+    MockServer::start(|path| match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => {
+            (200, JOBS.as_bytes().to_vec(), "application/json")
+        }
+        "/api/v1/jobs/6414862/comments" => (200, COMMENTS.as_bytes().to_vec(), "application/json"),
+        "/api/v1/jobs/6414862/details" => (200, DETAILS.as_bytes().to_vec(), "application/json"),
+        "/api/v1/jobs/6414862/history?previous_limit=50&next_limit=0" => {
+            (200, HISTORY.as_bytes().to_vec(), "application/json")
+        }
+        "/tests/6414862/images/agama-29.png" => (200, vec![1, 2, 3], "image/png"),
+        "/needles/opensuse/agama-encryption-tab-20260224.png" => (200, vec![4, 5], "image/png"),
+        "/tests/6414862/file/autoinst-log.txt" => (200, LOG_TAIL.as_bytes().to_vec(), "text/plain"),
+        "/tests/6414862/file/serial0.txt" => {
+            (200, b"serial line 1\nserial line 2".to_vec(), "text/plain")
+        }
+        "/api/v1/jobs/6425486/comments" | "/api/v1/jobs/6425487/comments" => {
+            (200, b"[]".to_vec(), "application/json")
+        }
+        path => panic!("unexpected request {path}"),
+    })
+}
+
+#[test]
+fn fetches_real_shape_fixture_into_snapshot_directory() {
+    let server = fixture_server();
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(
+        &client,
+        dir.path(),
+        &FetchOptions {
+            limit: 10,
+            group_id: None,
+            batch_size: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        summary,
+        FetchSummary {
+            fetched: 1,
+            scanned: 2
+        }
+    );
+    let snapshot = load_snapshot(&dir.path().join("6414862/snapshot.json")).unwrap();
+    assert_eq!(snapshot.job_id, 6414862);
+    assert_eq!(snapshot.result, "failed");
+    assert_eq!(snapshot.group.as_deref(), Some("openSUSE Tumbleweed"));
+    assert_eq!(
+        snapshot.settings.get("BUILD").map(String::as_str),
+        Some("20261218")
+    );
+    assert_eq!(snapshot.novelty, Novelty::New);
+    assert_eq!(
+        snapshot.llm_comment.classification,
+        Some(ocr_core::taxonomy::Cause::Test)
+    );
+    assert_eq!(snapshot.llm_comment.bisect, Some(false));
+    assert_eq!(snapshot.llm_comment.restart, Some(false));
+    assert!(snapshot.llm_comment.summary.contains("needle"));
+    assert_eq!(snapshot.failing_modules.len(), 1);
+    assert_eq!(snapshot.failing_modules[0].name, "agama");
+    let details = &snapshot.failing_modules[0].details;
+    let failing = details
+        .iter()
+        .find(|detail| detail.screenshot_file.is_some())
+        .unwrap();
+    assert_eq!(failing.screenshot.as_deref(), Some("agama-29.png"));
+    assert_eq!(
+        failing.screenshot_file.as_deref(),
+        Some("screenshots/agama-29.png")
+    );
+    assert_eq!(
+        failing.needle_image_file.as_deref(),
+        Some("needles/agama-encryption-tab-20260224.png")
+    );
+    assert_eq!(snapshot.screenshots, vec!["screenshots/agama-29.png"]);
+    assert_eq!(
+        snapshot.needle_images,
+        vec!["needles/agama-encryption-tab-20260224.png"]
+    );
+    assert!(
+        dir.path()
+            .join("6414862/screenshots/agama-29.png")
+            .is_file()
+    );
+    assert!(
+        dir.path()
+            .join("6414862/needles/agama-encryption-tab-20260224.png")
+            .is_file()
+    );
+    assert!(
+        snapshot
+            .log_tails
+            .autoinst_log_tail
+            .as_deref()
+            .unwrap()
+            .contains("Isotovideo exit status")
+    );
+    assert_eq!(
+        snapshot.log_tails.serial_log_tail.as_deref(),
+        Some("serial line 1\nserial line 2")
+    );
+    fs::write(dir.path().join("stray.txt"), "x").unwrap();
+    let mut earlier = snapshot.clone();
+    earlier.job_id = 1;
+    fs::create_dir_all(dir.path().join("000001")).unwrap();
+    fs::write(
+        dir.path().join("000001/snapshot.json"),
+        serde_json::to_string(&earlier).unwrap(),
+    )
+    .unwrap();
+    let all = load_snapshots(dir.path()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].job_id, 1);
+    assert_eq!(all[1].job_id, 6414862);
+}
+
+#[test]
+fn respects_limit_and_paginates() {
+    let server = fixture_server();
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let zero = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(0)).unwrap();
+    assert_eq!(
+        zero,
+        FetchSummary {
+            fetched: 0,
+            scanned: 0
+        }
+    );
+    let one = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(
+        one,
+        FetchSummary {
+            fetched: 1,
+            scanned: 1
+        }
+    );
+    let empty_server = MockServer::start(|path| match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        other => panic!("unexpected {other}"),
+    });
+    let empty_client = OpenQaClient::with_rate_limit(&empty_server.url, 0.0).unwrap();
+    let empty = fetch_snapshots(&empty_client, dir.path(), &FetchOptions::default()).unwrap();
+    assert_eq!(
+        empty,
+        FetchSummary {
+            fetched: 0,
+            scanned: 0
+        }
+    );
+}
+
+#[test]
+fn handles_small_batches_and_non_failed_jobs() {
+    let server = MockServer::start(|path| match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=2&offset=0&groupid=3" => (
+            200,
+            serde_json::json!({"jobs": [
+                {"id": 1, "result": "passed"},
+                {"id": 2, "result": "failed"}
+            ]})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/2/comments" => (200, b"[]".to_vec(), "application/json"),
+        "/api/v1/jobs?result=failed,softfailed&limit=2&offset=2&groupid=3" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        other => panic!("unexpected {other}"),
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let options = FetchOptions {
+        limit: 10,
+        group_id: Some(3),
+        batch_size: 2,
+    };
+    let summary = fetch_snapshots(&client, dir.path(), &options).unwrap();
+    assert_eq!(
+        summary,
+        FetchSummary {
+            fetched: 0,
+            scanned: 2
+        }
+    );
+}
+
+#[test]
+fn computes_novelty_from_earlier_builds_only() {
+    let history = vec![
+        HistoryJob {
+            id: 10,
+            result: Some("failed".to_string()),
+            settings: BTreeMap::from([("BUILD".to_string(), "same".to_string())]),
+        },
+        HistoryJob {
+            id: 20,
+            result: Some("passed".to_string()),
+            settings: BTreeMap::from([("BUILD".to_string(), "old".to_string())]),
+        },
+        HistoryJob {
+            id: 5,
+            result: Some("failed".to_string()),
+            settings: BTreeMap::from([("BUILD".to_string(), "older".to_string())]),
+        },
+    ];
+    assert_eq!(compute_novelty(21, Some("same"), &history), Novelty::New);
+    assert_eq!(
+        compute_novelty(10, Some("same"), &history),
+        Novelty::Recurring
+    );
+    assert_eq!(compute_novelty(1, Some("same"), &history), Novelty::Unknown);
+    assert_eq!(
+        compute_novelty(
+            20,
+            None,
+            &[HistoryJob {
+                id: 19,
+                result: Some("passed".to_string()),
+                settings: BTreeMap::new(),
+            }]
+        ),
+        Novelty::New
+    );
+}
+
+#[test]
+fn sanitizes_filenames_and_truncates_log_tails() {
+    assert_eq!(sanitize_filename("a b/c.png"), "a_b_c.png");
+    assert_eq!(sanitize_filename(""), "file");
+    assert_eq!(tail_excerpt("a\nb\n"), "a\nb");
+    let many: String = (0..50).map(|index| format!("line {index}\n")).collect();
+    let tail = tail_excerpt(&many);
+    assert!(tail.starts_with("line 10"));
+    assert!(tail.ends_with("line 49"));
+    let long = "x".repeat(9000);
+    assert_eq!(tail_excerpt(&long).chars().count(), 8000);
+}
+
+#[test]
+fn saves_needle_from_direct_needle_field_and_ignores_missing_needle_image() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs/5/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/api/v1/jobs/5/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/5/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 5, "name": "j", "result": "softfailed", "settings": {"DISTRI": "opensuse", "BUILD": "1"},
+                "logs": [],
+                "testresults": [
+                    {"name": "passed_module", "result": "passed", "details": []},
+                    {"name": "m", "result": "softfailed", "details": [
+                        {"result": "fail", "screenshot": "shot.png", "needle": "direct-needle"}
+                    ]},
+                    {"name": "missing_needle", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "shot2.png", "needles": [{"name": "gone"}]}
+                    ]},
+                    {"name": "fallback", "result": "softfailed", "details": [
+                        {"result": "ok", "screenshot": "fallback.png"}
+                    ]},
+                    {"name": "noscreen", "result": "failed", "details": [
+                        {"result": "fail"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/tests/5/images/shot.png" => (200, vec![1], "image/png"),
+        "/tests/5/images/shot2.png" => (200, vec![2], "image/png"),
+        "/tests/5/images/fallback.png" => (200, vec![4], "image/png"),
+        "/needles/opensuse/direct-needle.png" => (200, vec![3], "image/png"),
+        "/needles/opensuse/gone.png" => (404, b"no".to_vec(), "text/plain"),
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":5,\"result\":\"softfailed\"}]}".to_vec(),
+            "application/json",
+        ),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    let snapshot = load_snapshot(&dir.path().join("5/snapshot.json")).unwrap();
+    assert_eq!(snapshot.failing_modules.len(), 4);
+    assert_eq!(
+        snapshot.failing_modules[0].details[0]
+            .needle_image_file
+            .as_deref(),
+        Some("needles/direct-needle.png")
+    );
+    assert_eq!(
+        snapshot.failing_modules[1].details[0].needle_image_file,
+        None
+    );
+    assert_eq!(
+        snapshot.failing_modules[2].details[0]
+            .screenshot_file
+            .as_deref(),
+        Some("screenshots/fallback.png")
+    );
+    assert!(
+        snapshot.failing_modules[3].details[0]
+            .screenshot_file
+            .is_none()
+    );
+    assert_eq!(snapshot.novelty, Novelty::Unknown);
+    assert_eq!(snapshot.log_tails.autoinst_log_tail, None);
+    assert_eq!(snapshot.log_tails.serial_log_tail, None);
+    assert!(snapshot.test.is_none());
+    assert!(snapshot.group.is_none());
+    assert!(server.requests.lock().unwrap().len() > 5);
+}
+
+#[test]
+fn skips_needle_download_when_job_has_no_distri() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":6,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/6/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/6/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 6, "name": "j", "result": "failed", "settings": {"BUILD": "1"},
+                "logs": [],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "only.png", "needle": "some-needle"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/6/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/6/images/only.png" => (200, vec![7], "image/png"),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    let snapshot = load_snapshot(&dir.path().join("6/snapshot.json")).unwrap();
+    assert!(snapshot.needle_images.is_empty());
+}
+
+#[test]
+fn propagates_screenshot_download_errors() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":7,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/7/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/7/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 7, "name": "j", "result": "failed", "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": [],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "missing.png"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/7/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/7/images/missing.png" => (500, b"err".to_vec(), "text/plain"),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let result = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1));
+    assert!(result.is_err());
+}

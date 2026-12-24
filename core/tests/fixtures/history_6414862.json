@@ -1,0 +1,48 @@
+{
+ "jobs": [
+  {
+   "id": 6424430,
+   "result": "softfailed",
+   "settings": {
+    "BUILD": "20261223",
+    "TEST": "storage_fde_tpm",
+    "ARCH": "x86_64",
+    "FLAVOR": "agama-installer",
+    "MACHINE": "uefi-4G-TPM"
+   }
+  },
+  {
+   "id": 6415073,
+   "result": "softfailed",
+   "settings": {
+    "BUILD": "20261218",
+    "TEST": "storage_fde_tpm",
+    "ARCH": "x86_64",
+    "FLAVOR": "agama-installer",
+    "MACHINE": "uefi-4G-TPM"
+   }
+  },
+  {
+   "id": 6414862,
+   "result": "failed",
+   "settings": {
+    "BUILD": "20261218",
+    "TEST": "storage_fde_tpm",
+    "ARCH": "x86_64",
+    "FLAVOR": "agama-installer",
+    "MACHINE": "uefi-4G-TPM"
+   }
+  },
+  {
+   "id": 6412353,
+   "result": "passed",
+   "settings": {
+    "BUILD": "20261217",
+    "TEST": "storage_fde_tpm",
+    "ARCH": "x86_64",
+    "FLAVOR": "agama-installer",
+    "MACHINE": "uefi-4G-TPM"
+   }
+  }
+ ]
+}

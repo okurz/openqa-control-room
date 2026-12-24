@@ -1,0 +1,177 @@
+{
+ "job": {
+  "id": 6414862,
+  "name": "opensuse-Tumbleweed-agama-installer-x86_64-Build20261218-storage_fde_tpm@uefi-4G-TPM",
+  "result": "failed",
+  "group": "openSUSE Tumbleweed",
+  "group_id": 1,
+  "test": "storage_fde_tpm",
+  "state": "done",
+  "settings": {
+   "DISTRI": "opensuse",
+   "VERSION": "Tumbleweed",
+   "FLAVOR": "agama-installer",
+   "ARCH": "x86_64",
+   "BUILD": "20261218",
+   "TEST": "storage_fde_tpm",
+   "TEST_SUITE_NAME": "crypt_no_lvm",
+   "MACHINE": "uefi-4G-TPM",
+   "WORKER_CLASS": "qemu_x86_64",
+   "DESKTOP": "textmode",
+   "ISO": "agama-installer.x86_64-26.0.0-openSUSE-Snapshot20261218.iso",
+   "YAML_SCHEDULE": "schedule/opensuse/agama/agama_lvm_encrypt.yaml",
+   "JOB_DESCRIPTION": "Test installation of encrypted with agama (old crypt_no_lvm)"
+  },
+  "logs": [
+   "video.webm",
+   "autoinst-log.txt",
+   "worker-log.txt",
+   "vars.json",
+   "serial0.txt",
+   "serial_terminal.txt",
+   "serial_terminal_user.txt"
+  ],
+  "testresults": [
+   {
+    "always_rollback": 0,
+    "always_run": 0,
+    "category": "installation",
+    "execution_time": "4m 15s",
+    "fatal": 1,
+    "has_parser_text_result": 0,
+    "important": 1,
+    "milestone": 0,
+    "name": "agama",
+    "result": "failed",
+    "details": [
+     {
+      "display_title": "",
+      "result": "ok",
+      "num": 27,
+      "screenshot": "agama-27.png",
+      "needle": "agama-agma-storage-tab-20261021",
+      "json": "agama-agma-storage-tab-20261021.json",
+      "md5_basename": "883d332fddef7fb9a4888e2e81.png",
+      "md5_dirname": "0a0/8d9",
+      "error": 0.0,
+      "area": [
+       {
+        "h": 21,
+        "result": "ok",
+        "similarity": 100,
+        "w": 96,
+        "x": 65,
+        "y": 411
+       }
+      ],
+      "needles": [
+       {
+        "area": [
+         {
+          "h": 21,
+          "result": "fail",
+          "similarity": 60,
+          "w": 96,
+          "x": 65,
+          "y": 411
+         }
+        ],
+        "error": 0.157529452500039,
+        "json": "agama-agma-storage-tab-20260628.json",
+        "name": "agama-agma-storage-tab-20260628"
+       },
+       {
+        "area": [
+         {
+          "h": 21,
+          "result": "fail",
+          "similarity": 55,
+          "w": 96,
+          "x": 65,
+          "y": 411
+         }
+        ],
+        "error": 0.194369016124968,
+        "json": "agama-agma-storage-tab-20260617.json",
+        "name": "agama-agma-storage-tab-20260617"
+       },
+       {
+        "area": [
+         {
+          "h": 21,
+          "result": "fail",
+          "similarity": 0,
+          "w": 96,
+          "x": 65,
+          "y": 411
+         }
+        ],
+        "error": 1,
+        "json": "agama-agma-storage-tab-20260224.json",
+        "name": "agama-agma-storage-tab-20260224"
+       }
+      ]
+     },
+     {
+      "display_title": "",
+      "result": "unk",
+      "num": 28,
+      "screenshot": "agama-28.png",
+      "md5_basename": "25464eec6e6d8e6db7057c721f.png",
+      "md5_dirname": "8f8/41c",
+      "needles": [
+       {
+        "area": [
+         {
+          "h": 26,
+          "result": "fail",
+          "similarity": 0,
+          "w": 84,
+          "x": 780,
+          "y": 150
+         }
+        ],
+        "error": 1.0,
+        "json": "agama-encryption-tab-20260224.json",
+        "name": "agama-encryption-tab-20260224"
+       }
+      ]
+     },
+     {
+      "display_title": "",
+      "result": "fail",
+      "num": 29,
+      "screenshot": "agama-29.png",
+      "md5_basename": "25464eec6e6d8e6db7057c721f.png",
+      "md5_dirname": "8f8/41c",
+      "needles": [
+       {
+        "area": [
+         {
+          "h": 26,
+          "result": "fail",
+          "similarity": 0,
+          "w": 84,
+          "x": 780,
+          "y": 150
+         }
+        ],
+        "error": 1.0,
+        "json": "agama-encryption-tab-20260224.json",
+        "name": "agama-encryption-tab-20260224"
+       }
+      ]
+     },
+     {
+      "title": "Failed",
+      "display_title": "Failed",
+      "result": "fail",
+      "num": 30,
+      "text": "agama-30.txt",
+      "text_data": "# Test died: no candidate needle with tag(s) 'agama-encryption-tab' matched\n--- # stack trace\ntestapi::assert_and_click('agama-encryption-tab') called at tests/installation/agama.pm line 183\nagama::agama_fde_setup at tests/installation/agama.pm line 355\n"
+     }
+    ]
+   }
+  ]
+ }
+}

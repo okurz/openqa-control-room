@@ -1,0 +1,40 @@
+{
+ "jobs": [
+  {
+   "id": 6414862,
+   "name": "opensuse-Tumbleweed-agama-installer-x86_64-Build20261218-storage_fde_tpm@uefi-4G-TPM",
+   "result": "failed",
+   "group": "openSUSE Tumbleweed",
+   "group_id": 1,
+   "test": "storage_fde_tpm",
+   "state": "done",
+   "settings": {
+    "DISTRI": "opensuse",
+    "VERSION": "Tumbleweed",
+    "FLAVOR": "agama-installer",
+    "ARCH": "x86_64",
+    "BUILD": "20261218",
+    "TEST": "storage_fde_tpm",
+    "MACHINE": "uefi-4G-TPM"
+   }
+  },
+  {
+   "id": 6425486,
+   "name": "microos-Staging:G-Staging-offline-install-x86_64-BuildG.33.2-microos@64bit-3G",
+   "result": "failed",
+   "group": "Development Tumbleweed",
+   "group_id": 38,
+   "test": "microos",
+   "state": "done",
+   "settings": {
+    "DISTRI": "microos",
+    "VERSION": "Staging:G",
+    "FLAVOR": "Staging-offline-install",
+    "ARCH": "x86_64",
+    "BUILD": "G.33.2",
+    "TEST": "microos",
+    "MACHINE": "64bit-3G"
+   }
+  }
+ ]
+}

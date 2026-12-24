@@ -1,0 +1,12 @@
+[2026-12-19T19:33:22.344901Z] [debug] [pid:1505907] [37mdone with backend process[0m
+1505907: EXIT 0
+[2026-12-19T19:33:22.387010Z] [info] Isotovideo exit status: 0
+[2026-12-19T19:33:22.409847Z] [info] +++ worker notes +++
+[2026-12-19T19:33:22.409965Z] [info] End time: 2026-12-19 19:33:22
+[2026-12-19T19:33:22.410017Z] [info] Result: done
+[2026-12-19T19:33:22.412487Z] [info] Uploading agama-agama-config.json
+[2026-12-19T19:33:23.862407Z] [info] Uploading agama-agama-logs.tar.gz
+[2026-12-19T19:33:23.918478Z] [info] Uploading agama-journal.log
+[2026-12-19T19:33:24.222485Z] [info] Uploading agama-puppeteer-log.tar.gz
+[2026-12-19T19:33:24.322963Z] [info] Uploading video.webm
+[2026-12-19T19:33:24.446177Z] [info] Uploading autoinst-log.txt
