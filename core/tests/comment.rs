@@ -233,3 +233,53 @@ fn rejects_unknown_axis_values() {
     assert_eq!(parsed.severity, None);
     assert_eq!(parsed.novelty, None);
 }
+
+#[test]
+fn parses_old_and_new_published_comments_and_rejects_bad_shapes() {
+    let old = "**Control Room judgment** v1\ncause: product · evidence: decisive · product defect: yes · severity: critical\nllm: classification disagree · BISECT right · Restart wrong · reasons missed-cause\ndefinitions: 1 · note: old format\nflag:verbatim";
+    let parsed = ocr_core::parse_published_judgment(old, 9, "test@64", "alice").expect("old");
+    assert_eq!(parsed.job_id, 9);
+    assert_eq!(parsed.player, "alice");
+    assert_eq!(parsed.test_name, "test@64");
+    assert_eq!(parsed.cause, ocr_core::Cause::Product);
+    assert_eq!(parsed.blind_cause, ocr_core::Cause::Product);
+    assert_eq!(parsed.severity, ocr_core::Severity::Critical);
+    assert_eq!(parsed.cause_rating, ocr_core::CauseRating::DisagreeKeep);
+    assert_eq!(parsed.reasons, ocr_core::ReasonRating::MissedCause);
+    assert_eq!(parsed.note.as_deref(), Some("old format"));
+    assert_eq!(parsed.definitions_version, "1");
+
+    let new = "**Control Room judgment** v2\n\n- cause: test · evidence: insufficient · product defect: unproven · severity: unknown\n- llm: classification agree · BISECT wrong · Restart right · reasons made-up\n- definitions: 2 · note: none\n\nflag:verbatim";
+    let parsed = ocr_core::parse_published_judgment(new, 10, "t", "bob").expect("new");
+    assert_eq!(parsed.evidence, ocr_core::Evidence::Insufficient);
+    assert_eq!(parsed.definitions_version, "2");
+    assert_eq!(parsed.note, None);
+    assert_eq!(parsed.reasons, ocr_core::ReasonRating::MadeUp);
+    assert_eq!(parsed.cause_rating, ocr_core::CauseRating::Agree);
+
+    let minimal = "**Control Room judgment** v1\n- cause: infrastructure · evidence: decisive · severity: non-critical\n- llm: classification disagree · BISECT right · Restart right · reasons grounded\n";
+    let parsed = ocr_core::parse_published_judgment(minimal, 11, "t", "carol").expect("minimal");
+    assert_eq!(parsed.definitions_version, "1");
+    assert_eq!(parsed.note, None);
+
+    assert!(ocr_core::parse_published_judgment("plain comment", 1, "t", "p").is_none());
+    for bad in [
+        "**Control Room judgment** v1\nflag:verbatim",
+        "**Control Room judgment** v1\ncause: nonsense · evidence: decisive · severity: unknown\nllm: classification agree · BISECT right · Restart right · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: maybe · severity: unknown\nllm: classification agree · BISECT right · Restart right · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: sometimes\nllm: classification agree · BISECT right · Restart right · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nflag:verbatim",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nllm: classification maybe · BISECT right · Restart right · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nllm: classification agree · BISECT maybe · Restart right · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nllm: classification agree · BISECT right · Restart maybe · reasons grounded\ndefinitions: 1",
+        "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nllm: classification agree · BISECT right · Restart right · reasons maybe\ndefinitions: 1",
+    ] {
+        assert!(
+            ocr_core::parse_published_judgment(bad, 1, "t", "p").is_none(),
+            "unexpected parse: {bad}"
+        );
+    }
+    let orphan = "**Control Room judgment** v1\ncause: test · evidence: decisive · severity: unknown\nllm: classification agree · BISECT right · Restart right · reasons grounded\ndefinitions: 1 · orphan\n";
+    let parsed = ocr_core::parse_published_judgment(orphan, 1, "t", "p").expect("orphan");
+    assert_eq!(parsed.note, None);
+}

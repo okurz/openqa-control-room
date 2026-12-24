@@ -4,6 +4,7 @@ pub mod comment;
 pub mod error;
 pub mod export;
 pub mod judgment;
+pub mod progression;
 pub mod snapshot;
 pub mod taxonomy;
 
@@ -21,11 +22,6 @@ pub use comment::{
 };
 pub use error::Error;
 pub use export::{AuditedDataset, Conflict, ExportResult, export_agreed_judgments};
-pub use judgment::{
-    CauseRating, EvidenceMark, GateRating, Judgment, JudgmentSession,
-    POINTS_COMPLETED_AND_EVIDENCED, Phase, Rating, ReasonRating, SessionError, append_judgment,
-    load_judgments, load_judgments_lenient, score,
-};
 pub use judgment::{
     CauseRating, EvidenceMark, GateRating, Judgment, JudgmentSession,
     POINTS_COMPLETED_AND_EVIDENCED, Phase, Rating, ReasonRating, SessionError, append_judgment,

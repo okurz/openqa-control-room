@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::judgment::Judgment;
+use crate::judgment::{CauseRating, GateRating, Judgment, ReasonRating};
 use crate::taxonomy::{Cause, Evidence, Novelty, ProductDefect, Severity};
 
 pub const LLM_MARKER: &str = "**LLM Investigation summary:**";
@@ -323,4 +323,106 @@ pub fn render_judgment_comment(judgment: &Judgment) -> String {
         judgment.definitions_version,
         note,
     )
+}
+
+fn published_section(text: &str, label: &str) -> Option<String> {
+    let prefix = format!("{}:", label.to_ascii_lowercase());
+    for raw in text.lines() {
+        let line = raw.trim();
+        let line = line.strip_prefix("- ").unwrap_or(line).trim();
+        if line.to_ascii_lowercase().starts_with(&prefix) {
+            return Some(line[prefix.len()..].trim().to_string());
+        }
+    }
+    None
+}
+
+fn published_field(section: &str, key: &str) -> Option<String> {
+    for part in section.split('·') {
+        let part = part.trim();
+        let (name, value) = if let Some((name, value)) = part.split_once(':') {
+            (name.trim(), value.trim())
+        } else {
+            let mut tokens = part.splitn(2, char::is_whitespace);
+            (
+                tokens.next().unwrap_or("").trim(),
+                tokens.next().unwrap_or("").trim(),
+            )
+        };
+        if name.eq_ignore_ascii_case(key) {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn parse_gate_rating(value: &str) -> Option<GateRating> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "right" => Some(GateRating::Right),
+        "wrong" => Some(GateRating::Wrong),
+        _ => None,
+    }
+}
+
+fn parse_reason_rating(value: &str) -> Option<ReasonRating> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "grounded" => Some(ReasonRating::Grounded),
+        "missed-cause" => Some(ReasonRating::MissedCause),
+        "made-up" => Some(ReasonRating::MadeUp),
+        _ => None,
+    }
+}
+
+fn parse_cause_rating(value: &str) -> Option<CauseRating> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "agree" => Some(CauseRating::Agree),
+        "disagree" => Some(CauseRating::DisagreeKeep),
+        _ => None,
+    }
+}
+
+pub fn parse_published_judgment(
+    text: &str,
+    job_id: u64,
+    test_name: &str,
+    player: &str,
+) -> Option<Judgment> {
+    if !is_control_room_comment(text) {
+        return None;
+    }
+    let cause_section = published_section(text, "cause")?;
+    let cause = Cause::parse(cause_section.split('·').next()?.trim())?;
+    let evidence = parse_evidence(&published_field(&cause_section, "evidence")?)?;
+    let severity = parse_severity(&published_field(&cause_section, "severity")?)?;
+    let llm_section = published_section(text, "llm")?;
+    let cause_rating = parse_cause_rating(&published_field(&llm_section, "classification")?)?;
+    let bisect = parse_gate_rating(&published_field(&llm_section, "BISECT")?)?;
+    let restart = parse_gate_rating(&published_field(&llm_section, "Restart")?)?;
+    let reasons = parse_reason_rating(&published_field(&llm_section, "reasons")?)?;
+    let definitions = published_section(text, "definitions").unwrap_or_else(|| "1".to_string());
+    let definitions_version = definitions
+        .split('·')
+        .next()
+        .unwrap_or("1")
+        .trim()
+        .to_string();
+    let note = published_field(&definitions, "note")
+        .filter(|value| !value.is_empty() && !value.eq_ignore_ascii_case("none"));
+    Some(Judgment {
+        job_id,
+        test_name: test_name.to_string(),
+        player: player.to_string(),
+        definitions_version,
+        blind_cause: cause,
+        cause,
+        evidence,
+        evidence_mark: None,
+        missing_reason: None,
+        severity,
+        cause_rating,
+        bisect,
+        restart,
+        reasons,
+        note,
+    })
 }
