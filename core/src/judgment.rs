@@ -17,6 +17,7 @@ pub enum SessionError {
     WrongPhase { expected: &'static str },
     AlreadyFinished,
     InvalidEvidence(&'static str),
+    InconsistentRating { blind: Cause, llm: Cause },
 }
 
 impl fmt::Display for SessionError {
@@ -25,6 +26,10 @@ impl fmt::Display for SessionError {
             Self::WrongPhase { expected } => write!(f, "session is not in phase: {expected}"),
             Self::AlreadyFinished => write!(f, "session is already finished or skipped"),
             Self::InvalidEvidence(reason) => write!(f, "invalid evidence mark: {reason}"),
+            Self::InconsistentRating { blind, llm } => write!(
+                f,
+                "cause rating disagrees with LLM classification {llm:?} for blind cause {blind:?}"
+            ),
         }
     }
 }
@@ -263,6 +268,13 @@ impl JudgmentSession {
         }
     }
 
+    pub fn cause_matches_llm(&self) -> Option<bool> {
+        match (&self.phase, self.cause, self.llm.classification) {
+            (Phase::Rating | Phase::Complete, Some(blind), Some(llm)) => Some(blind == llm),
+            _ => None,
+        }
+    }
+
     pub fn is_skipped(&self) -> bool {
         self.phase == Phase::Skipped
     }
@@ -356,6 +368,15 @@ impl JudgmentSession {
             expected: "severity",
         })?;
         let blind_cause = cause;
+        if let Some(llm_cause) = self.llm.classification {
+            let agrees = matches!(rating.cause, CauseRating::Agree);
+            if agrees != (blind_cause == llm_cause) {
+                return Err(SessionError::InconsistentRating {
+                    blind: blind_cause,
+                    llm: llm_cause,
+                });
+            }
+        }
         let final_cause = rating.cause.final_cause(blind_cause);
         self.phase = Phase::Complete;
         Ok(Judgment {

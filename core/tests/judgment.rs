@@ -123,7 +123,9 @@ fn walks_test_yes_then_severity() {
 
 #[test]
 fn all_no_requires_missing_reason_and_is_unproven_without_points() {
-    let mut session = new_session();
+    let mut llm_comment = llm();
+    llm_comment.classification = None;
+    let mut session = JudgmentSession::new(123, "test@uefi", "alice", llm_comment);
     session.answer(false).unwrap();
     session.answer(false).unwrap();
     assert_eq!(session.current_question().unwrap().cause, Cause::Product);
@@ -143,11 +145,105 @@ fn all_no_requires_missing_reason_and_is_unproven_without_points() {
             note: None,
         })
         .unwrap();
+    assert_eq!(judgment.blind_cause, Cause::Test);
     assert_eq!(judgment.cause, Cause::Test);
     assert_eq!(judgment.evidence, Evidence::Insufficient);
     assert_eq!(judgment.product_defect(), ProductDefect::Unproven);
     assert_eq!(judgment.score(), 0);
     assert_eq!(judgment.cause_rating.agreement(), "disagree");
+}
+
+#[test]
+fn session_exposes_match_and_rejects_inconsistent_ratings() {
+    let mut matching = new_session();
+    matching.answer(false).unwrap();
+    matching.answer(true).unwrap();
+    assert_eq!(matching.cause_matches_llm(), None);
+    matching
+        .mark_evidence(EvidenceMark::LogLineRange {
+            file: "log".to_string(),
+            start_line: 1,
+            end_line: 1,
+        })
+        .unwrap();
+    matching.choose_severity(Severity::NonCritical).unwrap();
+    assert_eq!(matching.cause_matches_llm(), None);
+    matching.reveal().unwrap();
+    assert_eq!(matching.cause_matches_llm(), Some(true));
+    let error = matching
+        .rate(Rating {
+            cause: CauseRating::DisagreeKeep,
+            bisect: GateRating::Right,
+            restart: GateRating::Right,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        })
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SessionError::InconsistentRating {
+            blind: Cause::Test,
+            llm: Cause::Test,
+        }
+    );
+    assert_eq!(
+        error.to_string(),
+        "cause rating disagrees with LLM classification Test for blind cause Test"
+    );
+    assert_eq!(matching.phase(), &Phase::Rating);
+    matching.rate(rating()).unwrap();
+    assert_eq!(matching.cause_matches_llm(), Some(true));
+
+    let mut differing = new_session();
+    differing.answer(false).unwrap();
+    differing.answer(false).unwrap();
+    differing.answer(true).unwrap();
+    differing
+        .mark_evidence(EvidenceMark::LogLineRange {
+            file: "log".to_string(),
+            start_line: 1,
+            end_line: 1,
+        })
+        .unwrap();
+    differing.choose_severity(Severity::NonCritical).unwrap();
+    differing.reveal().unwrap();
+    assert_eq!(differing.cause_matches_llm(), Some(false));
+    assert!(matches!(
+        differing.rate(rating()),
+        Err(SessionError::InconsistentRating {
+            blind: Cause::Product,
+            llm: Cause::Test,
+        })
+    ));
+    let judgment = differing
+        .rate(Rating {
+            cause: CauseRating::Revised(Cause::Test),
+            bisect: GateRating::Right,
+            restart: GateRating::Right,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        })
+        .unwrap();
+    assert_eq!(judgment.blind_cause, Cause::Product);
+    assert_eq!(judgment.cause, Cause::Test);
+
+    let mut unparsed_llm = llm();
+    unparsed_llm.classification = None;
+    let mut unparsed = JudgmentSession::new(123, "test@uefi", "alice", unparsed_llm);
+    unparsed.answer(false).unwrap();
+    unparsed.answer(true).unwrap();
+    unparsed
+        .mark_evidence(EvidenceMark::LogLineRange {
+            file: "log".to_string(),
+            start_line: 1,
+            end_line: 1,
+        })
+        .unwrap();
+    unparsed.choose_severity(Severity::NonCritical).unwrap();
+    unparsed.reveal().unwrap();
+    assert_eq!(unparsed.cause_matches_llm(), None);
+    unparsed.rate(rating()).unwrap();
+    assert_eq!(unparsed.cause_matches_llm(), None);
 }
 
 #[test]
