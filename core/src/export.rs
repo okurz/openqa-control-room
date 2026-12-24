@@ -110,7 +110,7 @@ fn select_by_agreement<'a>(players: &BTreeMap<String, &'a Judgment>) -> Agreemen
     let mut by_cause: BTreeMap<&'static str, Vec<&'a Judgment>> = BTreeMap::new();
     for judgment in players.values() {
         by_cause
-            .entry(judgment.cause.as_str())
+            .entry(judgment.blind_cause.as_str())
             .or_default()
             .push(*judgment);
     }
@@ -144,14 +144,26 @@ fn base_row(selected: &Selected<'_>) -> Map<String, Value> {
     let mut row = Map::new();
     row.insert("job_id".to_string(), json!(judgment.job_id));
     row.insert("test_name".to_string(), json!(judgment.test_name));
-    row.insert("cause".to_string(), json!(judgment.cause.as_str()));
+    row.insert("cause".to_string(), json!(judgment.blind_cause.as_str()));
     row.insert("cause_confidence".to_string(), json!(selected.confidence));
     row.insert("cause_source".to_string(), json!(selected.source));
     row.insert(
         "product_defect".to_string(),
-        json!(judgment.product_defect().as_str()),
+        json!(judgment.blind_product_defect().as_str()),
     );
-    row.insert("label".to_string(), json!(judgment.cause.dataset_label()));
+    row.insert(
+        "revised_cause".to_string(),
+        json!(
+            judgment
+                .cause_rating
+                .revised_cause()
+                .map(crate::taxonomy::Cause::as_str)
+        ),
+    );
+    row.insert(
+        "label".to_string(),
+        json!(judgment.blind_cause.dataset_label()),
+    );
     row.insert("confidence".to_string(), json!(selected.confidence));
     row.insert("evidence".to_string(), json!(judgment.evidence.as_str()));
     row.insert("severity".to_string(), json!(judgment.severity.as_str()));

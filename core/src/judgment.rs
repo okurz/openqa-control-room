@@ -101,11 +101,15 @@ impl CauseRating {
         }
     }
 
-    fn final_cause(&self, original: Cause) -> Cause {
+    pub fn revised_cause(&self) -> Option<Cause> {
         match self {
-            Self::Revised(cause) => *cause,
-            Self::Agree | Self::DisagreeKeep => original,
+            Self::Revised(cause) => Some(*cause),
+            Self::Agree | Self::DisagreeKeep => None,
         }
+    }
+
+    fn final_cause(&self, original: Cause) -> Cause {
+        self.revised_cause().unwrap_or(original)
     }
 }
 
@@ -158,6 +162,7 @@ pub struct Judgment {
     pub test_name: String,
     pub player: String,
     pub definitions_version: String,
+    pub blind_cause: Cause,
     pub cause: Cause,
     pub evidence: Evidence,
     pub evidence_mark: Option<EvidenceMark>,
@@ -173,6 +178,10 @@ pub struct Judgment {
 impl Judgment {
     pub fn product_defect(&self) -> ProductDefect {
         derive_product_defect(self.cause, self.evidence)
+    }
+
+    pub fn blind_product_defect(&self) -> ProductDefect {
+        derive_product_defect(self.blind_cause, self.evidence)
     }
 
     pub fn score(&self) -> u32 {
@@ -346,13 +355,15 @@ impl JudgmentSession {
         let severity = self.severity.ok_or(SessionError::WrongPhase {
             expected: "severity",
         })?;
-        let final_cause = rating.cause.final_cause(cause);
+        let blind_cause = cause;
+        let final_cause = rating.cause.final_cause(blind_cause);
         self.phase = Phase::Complete;
         Ok(Judgment {
             job_id: self.job_id,
             test_name: self.test_name.clone(),
             player: self.player.clone(),
             definitions_version: DEFINITIONS_VERSION.to_string(),
+            blind_cause,
             cause: final_cause,
             evidence,
             evidence_mark: self.evidence_mark.clone(),

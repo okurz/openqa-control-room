@@ -15,6 +15,7 @@ fn judgment(job_id: u64, player: &str, cause: Cause) -> Judgment {
         test_name: "test@uefi".to_string(),
         player: player.to_string(),
         definitions_version: DEFINITIONS_VERSION.to_string(),
+        blind_cause: cause,
         cause,
         evidence: Evidence::Decisive,
         evidence_mark: Some(EvidenceMark::LogLineRange {

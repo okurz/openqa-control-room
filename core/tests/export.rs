@@ -13,6 +13,7 @@ fn judgment(job_id: u64, player: &str, cause: Cause) -> Judgment {
         test_name: "test@uefi".to_string(),
         player: player.to_string(),
         definitions_version: DEFINITIONS_VERSION.to_string(),
+        blind_cause: cause,
         cause,
         evidence: Evidence::Decisive,
         evidence_mark: Some(EvidenceMark::LogLineRange {
@@ -93,6 +94,7 @@ fn exports_two_agreeing_players_to_plan_029_schema() {
     assert_eq!(row["cause_confidence"], "plausible");
     assert_eq!(row["cause_source"], "control-room:agreement:alice+bob");
     assert_eq!(row["product_defect"], "no");
+    assert_eq!(row["revised_cause"], serde_json::Value::Null);
     assert_eq!(row["label"], "test");
     assert_eq!(row["confidence"], "plausible");
     assert_eq!(row["evidence"], "decisive");
@@ -100,6 +102,37 @@ fn exports_two_agreeing_players_to_plan_029_schema() {
     assert_eq!(row["reason_rating"], "grounded");
     assert_eq!(row["definitions_version"], DEFINITIONS_VERSION);
     assert_eq!(row["scored"], true);
+}
+
+#[test]
+fn exports_blind_cause_and_reports_revision_separately() {
+    let mut alice = judgment(80, "alice", Cause::Test);
+    alice.cause = Cause::Product;
+    alice.cause_rating = CauseRating::Revised(Cause::Product);
+    alice.severity = Severity::Critical;
+    let bob = judgment(80, "bob", Cause::Test);
+    let result = export_agreed_judgments(&[bob, alice], None, None).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["cause"], "test");
+    assert_eq!(result.rows[0]["product_defect"], "no");
+    assert_eq!(result.rows[0]["label"], "test");
+    assert_eq!(result.rows[0]["revised_cause"], "product");
+
+    let mut revised_alice = judgment(81, "alice", Cause::Test);
+    revised_alice.cause = Cause::Product;
+    revised_alice.cause_rating = CauseRating::Revised(Cause::Product);
+    let product_bob = judgment(81, "bob", Cause::Product);
+    let result = export_agreed_judgments(&[revised_alice, product_bob], None, None).unwrap();
+    assert!(result.rows.is_empty());
+
+    let mut maintainer_judgment = judgment(82, "carol", Cause::Test);
+    maintainer_judgment.cause = Cause::Product;
+    maintainer_judgment.cause_rating = CauseRating::Revised(Cause::Product);
+    let result = export_agreed_judgments(&[maintainer_judgment], None, Some("carol")).unwrap();
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["cause"], "test");
+    assert_eq!(result.rows[0]["product_defect"], "no");
+    assert_eq!(result.rows[0]["revised_cause"], "product");
 }
 
 #[test]

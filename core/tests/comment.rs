@@ -132,6 +132,7 @@ fn sample_judgment() -> Judgment {
         test_name: "storage_fde_tpm@uefi".to_string(),
         player: "alice".to_string(),
         definitions_version: DEFINITIONS_VERSION.to_string(),
+        blind_cause: Cause::Test,
         cause: Cause::Test,
         evidence: Evidence::Decisive,
         evidence_mark: Some(EvidenceMark::LogLineRange {
@@ -167,6 +168,18 @@ fn renders_exact_control_room_format() {
     unproven.evidence_mark = None;
     unproven.missing_reason = Some(MissingReason::TestReportsNothing);
     assert!(render_judgment_comment(&unproven).contains("product defect: unproven"));
+}
+
+#[test]
+fn renders_final_cause_and_product_defect_after_revision() {
+    let mut revised = sample_judgment();
+    revised.blind_cause = Cause::Test;
+    revised.cause = Cause::Product;
+    revised.cause_rating = CauseRating::Revised(Cause::Product);
+    let rendered = render_judgment_comment(&revised);
+    assert!(rendered.contains("cause: product"));
+    assert!(rendered.contains("product defect: yes"));
+    assert!(rendered.contains("llm: classification disagree"));
 }
 
 #[test]

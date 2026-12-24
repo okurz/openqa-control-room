@@ -89,7 +89,10 @@ fn walks_infrastructure_yes_with_evidence_and_reveals_after_blind_phase() {
             note: Some("changed".to_string()),
         })
         .unwrap();
+    assert_eq!(judgment.blind_cause, Cause::Infrastructure);
     assert_eq!(judgment.cause, Cause::Product);
+    assert_eq!(judgment.product_defect(), ProductDefect::Yes);
+    assert_eq!(judgment.blind_product_defect(), ProductDefect::No);
     assert_eq!(judgment.definitions_version, DEFINITIONS_VERSION);
     assert_eq!(judgment.product_defect(), ProductDefect::Yes);
     assert_eq!(judgment.score(), POINTS_COMPLETED_AND_EVIDENCED);
@@ -317,6 +320,12 @@ fn serializes_rating_helpers_and_evidence_marks() {
     assert_eq!(ReasonRating::MadeUp.as_str(), "made-up");
     assert_eq!(CauseRating::Agree.agreement(), "agree");
     assert_eq!(CauseRating::Revised(Cause::Test).agreement(), "disagree");
+    assert_eq!(
+        CauseRating::Revised(Cause::Test).revised_cause(),
+        Some(Cause::Test)
+    );
+    assert_eq!(CauseRating::Agree.revised_cause(), None);
+    assert_eq!(CauseRating::DisagreeKeep.revised_cause(), None);
     let mark = EvidenceMark::ScreenshotRegion {
         screenshot: "a.png".to_string(),
         x: 1,

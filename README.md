@@ -49,7 +49,8 @@ bounded serial log excerpt.
   `DEFINITIONS_VERSION`.
 - `judgment`: `JudgmentSession` state machine (`answer`, `mark_evidence`,
   `choose_missing_reason`, `choose_severity`, `skip`, `reveal`, `rate`), blind-phase
-  enforcement, `Judgment`, `Rating`, `score`, JSON-lines `append_judgment`/`load_judgments`.
+  enforcement, `Judgment` (blind cause and final cause), `Rating`, `score`, JSON-lines
+  `append_judgment`/`load_judgments`.
 - `comment`: `parse_llm_comment`, `render_judgment_comment`, `sanitize_note`,
   `filter_comments_for_player`, `is_llm_comment`, `is_control_room_comment`.
 - `client`: `OpenQaClient` read endpoints, API credentials from
