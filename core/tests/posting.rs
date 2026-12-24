@@ -382,14 +382,14 @@ fn openqa_cli_transport_passes_args_without_shell_and_parses_output() {
     let args = fs::read_to_string(&log).unwrap();
     assert_eq!(
         args,
-        "api\n--host\nhttps://openqa.example.test\n-X\nPOST\n/api/v1/jobs/12/comments\ntext=**Control Room judgment** v1\nflag:verbatim\n"
+        "api\n--host\nhttps://openqa.example.test\n-X\nPOST\njobs/12/comments\ntext=**Control Room judgment** v1\nflag:verbatim\n"
     );
 
     let updated = poster.post_text(12, "updated", Some(77)).unwrap();
     assert_eq!(updated.id, 42);
     assert!(updated.updated);
     let args = fs::read_to_string(&log).unwrap();
-    assert!(args.contains("-X\nPUT\n/api/v1/jobs/12/comments/77\ntext=updated\n"));
+    assert!(args.contains("-X\nPUT\njobs/12/comments/77\ntext=updated\n"));
 }
 
 #[test]

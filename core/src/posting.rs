@@ -290,7 +290,7 @@ impl Poster {
             .openqa_cli
             .as_ref()
             .ok_or_else(|| Error::InvalidInput("openqa-cli is not installed".to_string()))?;
-        let path = comment_path(job_id, existing_id);
+        let path = openqa_cli_path(job_id, existing_id);
         let method = if existing_id.is_some() { "PUT" } else { "POST" };
         let text_arg = format!("text={text}");
         let output = Command::new(program)
@@ -380,6 +380,13 @@ fn comment_path(job_id: u64, existing_id: Option<u64>) -> String {
     match existing_id {
         Some(comment_id) => format!("/api/v1/jobs/{job_id}/comments/{comment_id}"),
         None => format!("/api/v1/jobs/{job_id}/comments"),
+    }
+}
+
+fn openqa_cli_path(job_id: u64, existing_id: Option<u64>) -> String {
+    match existing_id {
+        Some(comment_id) => format!("jobs/{job_id}/comments/{comment_id}"),
+        None => format!("jobs/{job_id}/comments"),
     }
 }
 
