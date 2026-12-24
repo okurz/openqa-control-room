@@ -80,53 +80,56 @@ pub(super) fn build_room_hud(
         Pickable::IGNORE,
     ));
 
-    parent
-        .spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: px(0),
-                bottom: px(46),
-                width: percent(100),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            Pickable::IGNORE,
-        ))
-        .with_children(|row| {
-            let (message, color) = if let Some(index) = target {
-                jobs.get(index)
-                    .map(|job| {
-                        (
-                            format!(
-                                "E: inspect {} (#{})",
-                                job.snapshot.test.as_deref().unwrap_or(&job.snapshot.name),
-                                job.snapshot.job_id
-                            ),
-                            TEXT_ACCENT,
-                        )
-                    })
-                    .unwrap_or_else(|| ("Look at a machine to inspect it".to_string(), TEXT_DIM))
-            } else {
-                (
-                    "WASD move · Mouse look · E inspect targeted machine".to_string(),
-                    TEXT_DIM,
-                )
-            };
-            row.spawn((
+    if !config.record_mode() {
+        parent
+            .spawn((
                 Node {
-                    padding: px(8).all(),
-                    border: px(1).all(),
-                    border_radius: BorderRadius::all(px(4)),
+                    position_type: PositionType::Absolute,
+                    left: px(0),
+                    bottom: px(46),
+                    width: percent(100),
+                    justify_content: JustifyContent::Center,
                     ..default()
                 },
-                BackgroundColor(PANEL_BG),
-                BorderColor::all(PANEL_BORDER),
+                Pickable::IGNORE,
             ))
-            .with_children(|panel| {
-                spawn_label(panel, assets, message, 17.0, color);
+            .with_children(|row| {
+                let (message, color) = if let Some(index) = target {
+                    jobs.get(index)
+                        .map(|job| {
+                            (
+                                format!(
+                                    "E: inspect {} (#{})",
+                                    job.snapshot.test.as_deref().unwrap_or(&job.snapshot.name),
+                                    job.snapshot.job_id
+                                ),
+                                TEXT_ACCENT,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            ("Look at a machine to inspect it".to_string(), TEXT_DIM)
+                        })
+                } else {
+                    (
+                        "WASD move · Mouse look · E inspect targeted machine".to_string(),
+                        TEXT_DIM,
+                    )
+                };
+                row.spawn((
+                    Node {
+                        padding: px(8).all(),
+                        border: px(1).all(),
+                        border_radius: BorderRadius::all(px(4)),
+                        ..default()
+                    },
+                    BackgroundColor(PANEL_BG),
+                    BorderColor::all(PANEL_BORDER),
+                ))
+                .with_children(|panel| {
+                    spawn_label(panel, assets, message, 17.0, color);
+                });
             });
-        });
-
+    }
     if !toast.is_empty() {
         parent
             .spawn((
@@ -153,7 +156,7 @@ pub(super) fn build_room_hud(
             });
     }
 
-    if !status.is_empty() {
+    if !status.is_empty() && !config.record_mode() {
         parent
             .spawn((
                 Node {

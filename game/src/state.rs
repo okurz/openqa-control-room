@@ -4,10 +4,11 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use ocr_core::{
-    AudioSettings, Cause, Evidence, EvidenceMark, GateRating, JobComparison, JobContext, Judgment,
-    JudgmentSession, LeaderboardRow, LlmComment, MissingReason, Phase, ProgressReport,
-    ReasonRating, Severity, SoundEffect, append_judgment, audio_settings_path, compare_jobs,
-    evaluate_progress, leaderboard, load_judgments_lenient, rank_title, render_judgment_comment,
+    AudioSettings, Cause, CauseRating, Evidence, EvidenceMark, GateRating, JobComparison,
+    JobContext, Judgment, JudgmentSession, LeaderboardRow, LlmComment, MissingReason, Phase,
+    ProgressReport, ReasonRating, Severity, SoundEffect, append_judgment, audio_settings_path,
+    compare_jobs, evaluate_progress, leaderboard, load_judgments_lenient, rank_title,
+    render_judgment_comment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -317,7 +318,259 @@ pub fn tick_toast(time: Res<Time>, mut state: ResMut<UiState>) {
     }
 }
 
+fn contexts_for_jobs(jobs: &Jobs) -> BTreeMap<u64, JobContext> {
+    jobs.items
+        .iter()
+        .map(|job| {
+            (
+                job.snapshot.job_id,
+                JobContext {
+                    group: job.snapshot.group.clone(),
+                    failing_modules: job
+                        .snapshot
+                        .failing_modules
+                        .iter()
+                        .map(|module| module.name.clone())
+                        .collect(),
+                    modules: timeline_modules(&job.snapshot)
+                        .iter()
+                        .map(|module| module.name.clone())
+                        .collect(),
+                },
+            )
+        })
+        .collect()
+}
+
+pub fn apply_trailer_demo(config: &Config, jobs: &Jobs, state: &mut UiState) {
+    state.overlay = Overlay::None;
+    state.outcomes = jobs.items.iter().map(|_| MachineOutcome::Fire).collect();
+    state.cases_left = jobs.len();
+    state.score = 0;
+    state.target_job = None;
+    state.pending_copy = None;
+    state.pending_post = None;
+    state.post_in_flight = false;
+    state.comment_ids = CommentIds::default();
+    state.comment_ids_writable = false;
+    state.progress = ProgressStore::default();
+    state.audio_settings = AudioSettings::default();
+    state.audio_settings_path = PathBuf::new();
+    state.audio_settings_writable = false;
+    state.pending_sounds.clear();
+    state.local_judgments.clear();
+    state.imported_judgments.clear();
+    state.refreshed_judgments.clear();
+    state.published_jobs.clear();
+    state.contexts = contexts_for_jobs(jobs);
+    state.progression = empty_progress();
+    state.leaderboard.clear();
+    state.comparisons.clear();
+    state.pending_comments_refresh = false;
+    state.comments_refresh_in_flight = false;
+    state.toast_message.clear();
+    state.toast_seconds = 0.0;
+    state.dossier_return = None;
+    state.status.clear();
+
+    let target_id = 6425326_u64;
+    let mut chosen: Vec<&JobData> = jobs
+        .items
+        .iter()
+        .filter(|job| job.snapshot.job_id == target_id)
+        .collect();
+    let mut groups: BTreeSet<String> = chosen
+        .iter()
+        .filter_map(|job| job.snapshot.group.clone())
+        .collect();
+    for job in &jobs.items {
+        if chosen.len() >= 5 {
+            break;
+        }
+        if chosen
+            .iter()
+            .any(|selected| selected.snapshot.job_id == job.snapshot.job_id)
+        {
+            continue;
+        }
+        if groups.len() < 3
+            && job
+                .snapshot
+                .group
+                .as_ref()
+                .is_some_and(|group| groups.contains(group))
+        {
+            continue;
+        }
+        if let Some(group) = &job.snapshot.group {
+            groups.insert(group.clone());
+        }
+        chosen.push(job);
+    }
+    for job in &jobs.items {
+        if chosen.len() >= 5 {
+            break;
+        }
+        if !chosen
+            .iter()
+            .any(|selected| selected.snapshot.job_id == job.snapshot.job_id)
+        {
+            chosen.push(job);
+        }
+    }
+
+    let mut rival_a = None;
+    let mut rival_b = None;
+    for (index, job) in chosen.iter().enumerate() {
+        let snapshot = &job.snapshot;
+        let test_name = snapshot
+            .test
+            .clone()
+            .unwrap_or_else(|| snapshot.name.clone());
+        let cause = match index % 3 {
+            0 => Cause::Test,
+            1 => Cause::Product,
+            _ => Cause::Infrastructure,
+        };
+        let blind_cause = if index == 0 {
+            snapshot.llm_comment.classification.unwrap_or(cause)
+        } else {
+            cause
+        };
+        let (evidence, mark, missing_reason) = match index {
+            0 => {
+                let modules = timeline_modules(snapshot);
+                let passed_module = modules
+                    .iter()
+                    .find(|module| module.name.contains("resolve_dependency"))
+                    .or_else(|| modules.iter().find(|module| module.result != "failed"))
+                    .map(|module| module.name.clone())
+                    .unwrap_or_else(|| "resolve_dependency_issues".to_string());
+                (
+                    Evidence::Decisive,
+                    Some(EvidenceMark::ScreenshotRegion {
+                        screenshot: "screenshots/resolve_dependency_issues-1.png".to_string(),
+                        x: 40,
+                        y: 30,
+                        width: 220,
+                        height: 80,
+                        module: Some(passed_module),
+                        step: Some(1),
+                    }),
+                    None,
+                )
+            }
+            1 => (
+                Evidence::Decisive,
+                Some(EvidenceMark::LogLineRange {
+                    file: "autoinst-log.txt".to_string(),
+                    start_line: 20,
+                    end_line: 24,
+                }),
+                None,
+            ),
+            2 => (
+                Evidence::Decisive,
+                Some(EvidenceMark::ScreenshotRegion {
+                    screenshot: "screenshots/start_install-3.png".to_string(),
+                    x: 120,
+                    y: 80,
+                    width: 260,
+                    height: 100,
+                    module: None,
+                    step: Some(3),
+                }),
+                None,
+            ),
+            3 => (Evidence::Insufficient, None, Some(MissingReason::Unknown)),
+            _ => (
+                Evidence::Decisive,
+                Some(EvidenceMark::ScreenshotRegion {
+                    screenshot: "screenshots/step-1.png".to_string(),
+                    x: 10,
+                    y: 10,
+                    width: 80,
+                    height: 60,
+                    module: None,
+                    step: Some(1),
+                }),
+                None,
+            ),
+        };
+        let judgment = Judgment {
+            job_id: snapshot.job_id,
+            test_name: test_name.clone(),
+            player: config.player.clone(),
+            definitions_version: "2".to_string(),
+            blind_cause,
+            cause,
+            evidence,
+            evidence_mark: mark.clone(),
+            missing_reason,
+            severity: if index % 2 == 0 {
+                Severity::Critical
+            } else {
+                Severity::NonCritical
+            },
+            cause_rating: CauseRating::Agree,
+            bisect: GateRating::Right,
+            restart: GateRating::Wrong,
+            reasons: ReasonRating::Grounded,
+            note: Some("Demo dossier evidence".to_string()),
+        };
+        if index == 0 {
+            rival_a = Some(Judgment {
+                job_id: snapshot.job_id,
+                test_name: test_name.clone(),
+                player: "Agent Nova".to_string(),
+                definitions_version: "2".to_string(),
+                blind_cause,
+                cause,
+                evidence,
+                evidence_mark: mark,
+                missing_reason: None,
+                severity: Severity::NonCritical,
+                cause_rating: CauseRating::Agree,
+                bisect: GateRating::Right,
+                restart: GateRating::Wrong,
+                reasons: ReasonRating::Grounded,
+                note: None,
+            });
+            rival_b = Some(Judgment {
+                job_id: snapshot.job_id,
+                test_name,
+                player: "Agent Cipher".to_string(),
+                definitions_version: "2".to_string(),
+                blind_cause: Cause::Product,
+                cause: Cause::Product,
+                evidence: Evidence::Decisive,
+                evidence_mark: None,
+                missing_reason: None,
+                severity: Severity::Critical,
+                cause_rating: CauseRating::Agree,
+                bisect: GateRating::Right,
+                restart: GateRating::Right,
+                reasons: ReasonRating::MissedCause,
+                note: None,
+            });
+        }
+        state.local_judgments.push(judgment);
+    }
+    if let Some(job) = chosen.first() {
+        state.published_jobs.insert(job.snapshot.job_id);
+    }
+    state.imported_judgments.extend(rival_a);
+    state.imported_judgments.extend(rival_b);
+    update_progression(config, state, false);
+    state.status.clear();
+    state.dirty = true;
+}
+
 pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
+    if config.record_mode() {
+        apply_trailer_demo(config, jobs, state);
+        return;
+    }
     let mut warnings = Vec::new();
     let judgments = match load_judgments_lenient(&config.judgments_path) {
         Ok((judgments, judgment_warnings)) => {
@@ -401,28 +654,7 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
             )),
         }
     }
-    state.contexts = jobs
-        .items
-        .iter()
-        .map(|job| {
-            (
-                job.snapshot.job_id,
-                JobContext {
-                    group: job.snapshot.group.clone(),
-                    failing_modules: job
-                        .snapshot
-                        .failing_modules
-                        .iter()
-                        .map(|module| module.name.clone())
-                        .collect(),
-                    modules: timeline_modules(&job.snapshot)
-                        .iter()
-                        .map(|module| module.name.clone())
-                        .collect(),
-                },
-            )
-        })
-        .collect();
+    state.contexts = contexts_for_jobs(jobs);
     let published_host = config.post_host.as_deref().unwrap_or(&config.host);
     state.published_jobs = state.comment_ids.jobs_for(published_host, &config.player);
     update_progression(config, state, false);

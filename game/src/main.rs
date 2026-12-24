@@ -1,13 +1,14 @@
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use clap::Parser;
-use ocr_game::assets::{Jobs, load_jobs_filtered};
+use ocr_game::assets::{Jobs, load_jobs_filtered, load_jobs_record};
 use ocr_game::audio::{GameAudio, setup_audio, update_audio};
 use ocr_game::benchmark::{BenchmarkState, run_benchmark};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view, tick_toast};
 use ocr_game::tasks::{TaskQueue, dispatch_requests, poll_tasks};
+use ocr_game::trailer::{TrailerState, setup_trailer, trailer_drive, trailer_systems};
 use ocr_game::ui::{
     ScreenshotState, drive_screenshot, handle_action_keys, mark_window_resize_dirty, rebuild_ui,
     scroll_panes, setup_ui_assets, setup_ui_root, update_drag_overlay,
@@ -24,65 +25,69 @@ fn main() {
     if let Some(path) = &config.screenshot {
         let _ = std::fs::remove_file(path);
     }
-    App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                title: "openQA Control Room".to_string(),
-                resolution: WindowResolution::new(args.window.0, args.window.1),
-                present_mode: if args.benchmark.is_some() {
-                    PresentMode::AutoNoVsync
-                } else {
-                    PresentMode::AutoVsync
-                },
-                ..default()
-            }),
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "openQA Control Room".to_string(),
+            resolution: WindowResolution::new(args.window.0, args.window.1),
+            present_mode: if args.benchmark.is_some() || args.record.is_some() {
+                PresentMode::AutoNoVsync
+            } else {
+                PresentMode::AutoVsync
+            },
             ..default()
-        }))
-        .insert_resource(config)
-        .insert_resource(Jobs::default())
-        .insert_resource(UiState::default())
-        .insert_resource(PlayerState::default())
-        .insert_resource(ScreenshotState::default())
-        .insert_resource(TaskQueue::default())
-        .insert_resource(GameAudio::default())
-        .insert_resource(BenchmarkState::default())
-        .add_systems(
-            Startup,
-            (
-                load_jobs_system,
-                setup_initial_view_system,
-                setup_ui_assets,
-                setup_world,
-                setup_ui_root,
-                setup_audio,
-            )
-                .chain(),
+        }),
+        ..default()
+    }))
+    .insert_resource(config)
+    .insert_resource(Jobs::default())
+    .insert_resource(UiState::default())
+    .insert_resource(PlayerState::default())
+    .insert_resource(ScreenshotState::default())
+    .insert_resource(TaskQueue::default())
+    .insert_resource(GameAudio::default())
+    .insert_resource(BenchmarkState::default())
+    .insert_resource(TrailerState::default())
+    .add_systems(
+        Startup,
+        (
+            load_jobs_system,
+            setup_initial_view_system,
+            setup_ui_assets,
+            setup_world,
+            setup_ui_root,
+            setup_audio,
+            setup_trailer,
         )
-        .add_systems(
-            Update,
-            (
-                dispatch_requests,
-                poll_tasks,
-                update_player_and_target,
-                handle_action_keys,
-                update_audio,
-                spawn_outcome_effects,
-                update_world_effects,
-                update_machine_lights,
-                update_dust_motes,
-                update_burst_particles,
-                update_world_labels,
-                scroll_panes,
-                update_drag_overlay,
-                mark_window_resize_dirty,
-                tick_toast,
-                rebuild_ui,
-                run_benchmark,
-                drive_screenshot,
-            )
-                .chain(),
+            .chain(),
+    )
+    .add_systems(
+        Update,
+        (
+            dispatch_requests,
+            poll_tasks,
+            update_player_and_target,
+            trailer_drive,
+            handle_action_keys,
+            update_audio,
+            spawn_outcome_effects,
+            update_world_effects,
+            update_machine_lights,
+            update_dust_motes,
+            update_burst_particles,
+            update_world_labels,
+            scroll_panes,
+            update_drag_overlay,
+            mark_window_resize_dirty,
+            tick_toast,
+            rebuild_ui,
+            run_benchmark,
+            drive_screenshot,
         )
-        .run();
+            .chain(),
+    );
+    trailer_systems(&mut app);
+    app.run();
 }
 
 fn setup_initial_view_system(config: Res<Config>, jobs: Res<Jobs>, mut state: ResMut<UiState>) {
@@ -95,12 +100,17 @@ fn load_jobs_system(
     mut jobs: ResMut<Jobs>,
     mut state: ResMut<UiState>,
 ) {
-    let filter = if config.screenshot_mode() {
-        config.job
+    let loaded = if config.record_mode() {
+        load_jobs_record(&config.data_dir, &mut images)
     } else {
-        None
+        let filter = if config.screenshot_mode() {
+            config.job
+        } else {
+            None
+        };
+        load_jobs_filtered(&config.data_dir, &mut images, filter)
     };
-    match load_jobs_filtered(&config.data_dir, &mut images, filter) {
+    match loaded {
         Ok((items, warnings)) => {
             jobs.items = items;
             initialize_state(&config, &jobs, &mut state);

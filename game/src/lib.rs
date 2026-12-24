@@ -6,5 +6,6 @@ pub mod model;
 pub mod state;
 pub mod tasks;
 pub mod textures;
+pub mod trailer;
 pub mod ui;
 pub mod world;

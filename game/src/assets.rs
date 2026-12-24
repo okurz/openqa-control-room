@@ -150,10 +150,56 @@ pub fn load_jobs(
     load_jobs_filtered(data_dir, images, None)
 }
 
+fn load_one_image(
+    data_dir: &Path,
+    job_id: u64,
+    file: &str,
+    images: &mut Assets<Image>,
+    placeholder: &Handle<Image>,
+    placeholder_size: (u32, u32),
+) -> LoadedImage {
+    let path = data_dir.join(job_id.to_string()).join(file);
+    let decoded = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| decode_png(&bytes));
+    match decoded {
+        Some(image) => {
+            let width = image.texture_descriptor.size.width;
+            let height = image.texture_descriptor.size.height;
+            LoadedImage {
+                file: file.to_string(),
+                handle: images.add(image),
+                size: (width, height),
+            }
+        }
+        None => LoadedImage {
+            file: file.to_string(),
+            handle: placeholder.clone(),
+            size: placeholder_size,
+        },
+    }
+}
+
 pub fn load_jobs_filtered(
     data_dir: &Path,
     images: &mut Assets<Image>,
     job_id: Option<u64>,
+) -> Result<(Vec<JobData>, Vec<String>), String> {
+    load_jobs_internal(data_dir, images, job_id, None)
+}
+
+pub fn load_jobs_record(
+    data_dir: &Path,
+    images: &mut Assets<Image>,
+) -> Result<(Vec<JobData>, Vec<String>), String> {
+    load_jobs_internal(data_dir, images, None, Some(6425326))
+}
+
+fn load_jobs_internal(
+    data_dir: &Path,
+    images: &mut Assets<Image>,
+    job_id: Option<u64>,
+    full_image_job: Option<u64>,
 ) -> Result<(Vec<JobData>, Vec<String>), String> {
     let (snapshots, warnings) =
         load_snapshots_lenient(data_dir).map_err(|error| error.to_string())?;
@@ -170,22 +216,62 @@ pub fn load_jobs_filtered(
         if !is_llm_comment(&snapshot.llm_comment.raw) {
             continue;
         }
-        let screenshots = load_images(
-            data_dir,
-            snapshot.job_id,
-            &snapshot.screenshots,
-            images,
-            &placeholder,
-            placeholder_size,
-        );
-        let needles = load_images(
-            data_dir,
-            snapshot.job_id,
-            &snapshot.needle_images,
-            images,
-            &placeholder,
-            placeholder_size,
-        );
+        let reduce_images = full_image_job.is_some_and(|target| snapshot.job_id != target);
+        let screenshots = if reduce_images {
+            let failing = crate::model::failing_screenshot_index(&snapshot);
+            snapshot
+                .screenshots
+                .iter()
+                .enumerate()
+                .map(|(index, file)| {
+                    if Some(index) == failing {
+                        load_one_image(
+                            data_dir,
+                            snapshot.job_id,
+                            file,
+                            images,
+                            &placeholder,
+                            placeholder_size,
+                        )
+                    } else {
+                        LoadedImage {
+                            file: file.clone(),
+                            handle: placeholder.clone(),
+                            size: placeholder_size,
+                        }
+                    }
+                })
+                .collect()
+        } else {
+            load_images(
+                data_dir,
+                snapshot.job_id,
+                &snapshot.screenshots,
+                images,
+                &placeholder,
+                placeholder_size,
+            )
+        };
+        let needles = if reduce_images {
+            snapshot
+                .needle_images
+                .iter()
+                .map(|file| LoadedImage {
+                    file: file.clone(),
+                    handle: placeholder.clone(),
+                    size: placeholder_size,
+                })
+                .collect()
+        } else {
+            load_images(
+                data_dir,
+                snapshot.job_id,
+                &snapshot.needle_images,
+                images,
+                &placeholder,
+                placeholder_size,
+            )
+        };
         let loaded_log_sources = load_log_sources(data_dir, &snapshot);
         let timeline = timeline_steps(&snapshot);
         let steps = step_entries(&snapshot);

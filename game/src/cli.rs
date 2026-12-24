@@ -50,6 +50,8 @@ pub struct Args {
     #[arg(long)]
     pub screenshot: Option<PathBuf>,
     #[arg(long)]
+    pub record: Option<PathBuf>,
+    #[arg(long)]
     pub benchmark: Option<f32>,
     #[arg(long, value_enum, default_value_t = ViewKind::Room)]
     pub view: ViewKind,
@@ -79,6 +81,7 @@ pub struct Config {
     pub step: Option<usize>,
     pub import_paths: Vec<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    pub record_dir: Option<PathBuf>,
     pub benchmark_seconds: Option<f32>,
     pub player: String,
     pub persist: bool,
@@ -99,9 +102,14 @@ impl Config {
             step: args.step,
             import_paths: args.import.clone(),
             screenshot: args.screenshot.clone(),
+            record_dir: args.record.clone(),
             benchmark_seconds: args.benchmark,
-            player,
-            persist: !screenshot_mode && !args.demo,
+            player: if args.record.is_some() {
+                "Demo Agent".to_string()
+            } else {
+                player
+            },
+            persist: !screenshot_mode && args.record.is_none() && !args.demo,
             interactive: !screenshot_mode,
         }
     }
@@ -110,8 +118,12 @@ impl Config {
         self.screenshot.is_some()
     }
 
+    pub fn record_mode(&self) -> bool {
+        self.record_dir.is_some()
+    }
+
     pub fn silent_audio(&self) -> bool {
-        self.screenshot_mode() || self.benchmark_seconds.is_some()
+        self.screenshot_mode() || self.record_mode() || self.benchmark_seconds.is_some()
     }
 }
 
@@ -207,6 +219,24 @@ mod tests {
         let config = Config::from_args(&demo, "alice".to_string());
         assert!(!config.persist);
         assert!(config.interactive);
+    }
+
+    #[test]
+    fn record_mode_uses_demo_player_and_disables_persistence() {
+        let args = parse(&[
+            "control-room-game",
+            "--record",
+            "/tmp/frames",
+            "--player",
+            "real-user",
+        ]);
+        let config = Config::from_args(&args, "real-user".to_string());
+        assert!(config.record_mode());
+        assert_eq!(config.player, "Demo Agent");
+        assert!(!config.persist);
+        assert!(config.interactive);
+        assert!(config.silent_audio());
+        assert_eq!(config.record_dir, Some(PathBuf::from("/tmp/frames")));
     }
 
     #[test]

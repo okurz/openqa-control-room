@@ -32,6 +32,26 @@ Options:
 - `--import FILE`: add another player's judgments JSON-lines file to the
   leaderboard and comparison (can be repeated).
 - `--view dossier`: render the dossier screen in screenshot mode.
+- `--record DIR`: record the deterministic trailer sequence to frames and an
+  audio mix in `DIR` with a fixed 30 fps timestep, demo-only player/score data
+  and silent audio playback. Never writes judgments.
+- `--benchmark SECONDS`: measure warm frame time at the current window size
+  and exit (audio silent, vsync off).
+
+### Visuals and trailer
+
+All world textures are generated in code: worn floor plates with grooves and
+bolts, wall panels, brushed metals with normal/roughness maps, hazard stripes,
+monitor scanlines and glow, plus three machine finishes. Effects include
+layered fire with embers and flickering floor lights, smoke, extinguish steam
+bursts, rotating alarm beams with sweeping lights, dust motes, light shafts,
+bloom, vignette and fog. UI panels keep their opaque backgrounds and readable
+text.
+
+`tools/trailer.sh` builds the release game, records the 72 s scripted trailer
+with in-game title cards/lower thirds and synthesized soundtrack/effects cues,
+encodes `data/video/control-room-trailer.mp4` with libopenh264/AAC/yuv420p
+faststart, and extracts 8 stills into `/tmp/opencode/trailer-frames/`.
 
 ### Controls (room)
 

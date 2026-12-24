@@ -235,7 +235,7 @@ pub fn setup_world(
     commands.spawn((
         DirectionalLight {
             color: Color::srgb(0.65, 0.78, 1.0),
-            illuminance: 3800.0,
+            illuminance: 2600.0,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -251,7 +251,7 @@ pub fn setup_world(
         commands.spawn((
             PointLight {
                 color,
-                intensity: 2_200_000.0,
+                intensity: 1_100_000.0,
                 range: 16.0,
                 shadow_maps_enabled: false,
                 ..default()
@@ -615,7 +615,7 @@ pub fn setup_world(
             .looking_at(Vec3::new(0.0, 1.65, 0.0), Vec3::Y),
         AmbientLight {
             color: Color::srgb(0.55, 0.65, 0.85),
-            brightness: 190.0,
+            brightness: 120.0,
             ..default()
         },
         Tonemapping::TonyMcMapface,
@@ -926,7 +926,7 @@ pub fn update_machine_lights(
             let flicker = 0.72
                 + 0.2 * (elapsed * 11.0 + light.seed * 3.0).sin()
                 + 0.12 * (elapsed * 23.0 + light.seed * 7.0).sin();
-            point.intensity = (135_000.0 * flicker).max(0.0);
+            point.intensity = (180_000.0 * flicker).max(0.0);
             transform.scale = Vec3::ONE * (0.96 + 0.08 * flicker);
         } else {
             point.intensity = 0.0;
