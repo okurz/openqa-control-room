@@ -1,8 +1,14 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
 use bevy::prelude::*;
 use ocr_core::{
-    EvidenceMark, GateRating, Judgment, JudgmentSession, LlmComment, MissingReason, Phase,
-    ReasonRating, Severity, append_judgment, load_judgments, render_judgment_comment,
+    Cause, Evidence, EvidenceMark, GateRating, Judgment, JudgmentSession, LlmComment,
+    MissingReason, Phase, ReasonRating, Severity, append_judgment, load_judgments,
+    render_judgment_comment,
 };
+use serde::{Deserialize, Serialize};
 
 use crate::assets::{JobData, Jobs};
 use crate::cli::{Config, ViewKind};
@@ -139,6 +145,89 @@ pub enum UiAction {
     ConfirmPost,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobProgress {
+    pub job_id: u64,
+    pub player: String,
+    pub blind_cause: Cause,
+    pub evidence: Evidence,
+    pub evidence_mark: Option<EvidenceMark>,
+    pub missing_reason: Option<MissingReason>,
+    pub severity: Severity,
+    pub screenshot: usize,
+    pub show_needle: bool,
+    pub log_source: usize,
+    #[serde(default)]
+    pub rating: RatingDraft,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProgressStore {
+    #[serde(default)]
+    entries: BTreeMap<String, JobProgress>,
+}
+
+impl ProgressStore {
+    fn key(player: &str, job_id: u64) -> String {
+        format!("{player}|{job_id}")
+    }
+
+    pub fn get(&self, player: &str, job_id: u64) -> Option<&JobProgress> {
+        self.entries.get(&Self::key(player, job_id))
+    }
+
+    pub fn insert(&mut self, progress: JobProgress) {
+        self.entries
+            .insert(Self::key(&progress.player, progress.job_id), progress);
+    }
+
+    pub fn remove(&mut self, player: &str, job_id: u64) {
+        self.entries.remove(&Self::key(player, job_id));
+    }
+
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).map_err(|error| error.to_string()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(|error| error.to_string())?;
+        fs::write(path, format!("{text}\n")).map_err(|error| error.to_string())
+    }
+}
+
+pub fn progress_sidecar_path(judgments: &Path) -> PathBuf {
+    let mut value = judgments.as_os_str().to_owned();
+    value.push(".progress.json");
+    PathBuf::from(value)
+}
+
+impl JobProgress {
+    fn from_judge(job_id: u64, player: &str, judge: &JudgeState) -> Option<Self> {
+        judge.revealed.as_ref()?;
+        let session = &judge.session;
+        Some(Self {
+            job_id,
+            player: player.to_string(),
+            blind_cause: session.blind_cause()?,
+            evidence: session.evidence()?,
+            evidence_mark: session.evidence_mark(),
+            missing_reason: session.missing_reason(),
+            severity: session.severity()?,
+            screenshot: judge.screenshot,
+            show_needle: judge.show_needle,
+            log_source: judge.log_source,
+            rating: judge.rating.clone(),
+        })
+    }
+}
+
 #[derive(Resource)]
 pub struct UiState {
     pub overlay: Overlay,
@@ -153,6 +242,7 @@ pub struct UiState {
     pub pending_copy: Option<CopyRequest>,
     pub pending_post: Option<PostRequest>,
     pub post_in_flight: bool,
+    pub progress: ProgressStore,
 }
 
 impl Default for UiState {
@@ -170,6 +260,7 @@ impl Default for UiState {
             pending_copy: None,
             pending_post: None,
             post_in_flight: false,
+            progress: ProgressStore::default(),
         }
     }
 }
@@ -195,11 +286,24 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
     state.cases_left = jobs.len().saturating_sub(judged);
     state.score = score_for_player(&judgments, &config.player);
     state.comment_ids = CommentIds::load(&comments_sidecar_path(&config.judgments_path));
-    state.status = format!(
+    let mut warnings = Vec::new();
+    match ProgressStore::load(&progress_sidecar_path(&config.judgments_path)) {
+        Ok(progress) => state.progress = progress,
+        Err(error) => {
+            state.progress = ProgressStore::default();
+            warnings.push(format!("Warning: could not read progress state: {error}"));
+        }
+    }
+    let mut status = format!(
         "Loaded {} failed jobs. Player: {}",
         jobs.len(),
         config.player
     );
+    for warning in warnings {
+        status.push(' ');
+        status.push_str(&warning);
+    }
+    state.status = status;
     state.dirty = true;
 }
 
@@ -427,6 +531,16 @@ pub fn handle_action(
                 }
                 Err(error) => judge.error = Some(error.to_string()),
             }) {
+                let progress = match &state.overlay {
+                    Overlay::Judge(judge) => jobs.get(judge.job).and_then(|job_data| {
+                        JobProgress::from_judge(job_data.snapshot.job_id, &config.player, judge)
+                    }),
+                    _ => None,
+                };
+                if let Some(progress) = progress {
+                    state.progress.insert(progress);
+                    persist_progress(config, state);
+                }
                 state.dirty = true;
             }
         }
@@ -801,6 +915,25 @@ fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
+    if let Some(progress) = state
+        .progress
+        .get(&config.player, job_data.snapshot.job_id)
+        .cloned()
+    {
+        match resume_judging(config, job, job_data, progress) {
+            Ok(judge) => {
+                state.overlay = Overlay::Judge(judge);
+                state.status = "Resumed revealed judgment at rating.".to_string();
+            }
+            Err(error) => {
+                state.status = format!(
+                    "You already revealed this job but progress could not be restored: {error}"
+                );
+            }
+        }
+        state.dirty = true;
+        return;
+    }
     let session = new_session(config, job_data);
     state.overlay = Overlay::Judge(JudgeState::new(
         job,
@@ -813,6 +946,73 @@ fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
     state.dirty = true;
 }
 
+fn resume_judging(
+    config: &Config,
+    job: usize,
+    job_data: &JobData,
+    progress: JobProgress,
+) -> Result<JudgeState, String> {
+    let mut session = new_session(config, job_data);
+    if progress.evidence == Evidence::Insufficient {
+        for _ in 0..3 {
+            session.answer(false).map_err(|error| error.to_string())?;
+        }
+        let reason = progress
+            .missing_reason
+            .ok_or_else(|| "missing reason absent".to_string())?;
+        session
+            .choose_missing_reason(reason)
+            .map_err(|error| error.to_string())?;
+        session
+            .choose_severity(progress.severity)
+            .map_err(|error| error.to_string())?;
+    } else {
+        let cause_index = ocr_core::QUESTIONS
+            .iter()
+            .position(|question| question.cause == progress.blind_cause)
+            .ok_or_else(|| "unknown blind cause".to_string())?;
+        for index in 0..3 {
+            if index < cause_index {
+                session.answer(false).map_err(|error| error.to_string())?;
+            } else {
+                session.answer(true).map_err(|error| error.to_string())?;
+                break;
+            }
+        }
+        let mark = progress
+            .evidence_mark
+            .clone()
+            .ok_or_else(|| "evidence mark absent".to_string())?;
+        session
+            .mark_evidence(mark)
+            .map_err(|error| error.to_string())?;
+        session
+            .choose_severity(progress.severity)
+            .map_err(|error| error.to_string())?;
+    }
+    session.reveal().map_err(|error| error.to_string())?;
+    let mut judge = JudgeState::new(
+        job,
+        session,
+        progress.screenshot,
+        progress.show_needle,
+        progress.log_source,
+    );
+    judge.revealed = Some(job_data.snapshot.llm_comment.clone());
+    judge.rating = progress.rating;
+    Ok(judge)
+}
+
+fn persist_progress(config: &Config, state: &mut UiState) {
+    if !config.persist {
+        return;
+    }
+    let path = progress_sidecar_path(&config.judgments_path);
+    if let Err(error) = state.progress.save(&path) {
+        state.status = format!("Could not save progress: {error}");
+    }
+}
+
 fn skip_judging(jobs: &Jobs, state: &mut UiState) {
     let Overlay::Judge(judge) = &mut state.overlay else {
         return;
@@ -820,7 +1020,18 @@ fn skip_judging(jobs: &Jobs, state: &mut UiState) {
     if judge.complete.is_some() {
         return;
     }
-    let _ = judge.session.skip();
+    if judge.revealed.is_some() || *judge.session.phase() == Phase::Rating {
+        judge.error = Some(
+            "Cannot skip after reveal; finish the rating or close to resume later.".to_string(),
+        );
+        state.dirty = true;
+        return;
+    }
+    if let Err(error) = judge.session.skip() {
+        judge.error = Some(error.to_string());
+        state.dirty = true;
+        return;
+    }
     let job = judge.job;
     let screenshot = judge.screenshot;
     let show_needle = judge.show_needle;
@@ -1005,6 +1216,8 @@ fn submit_rating(config: &Config, state: &mut UiState) {
             state.cases_left = state.cases_left.saturating_sub(1);
         }
     }
+    state.progress.remove(&config.player, judgment.job_id);
+    persist_progress(config, state);
     state.score += judgment.score();
     let comment = render_judgment_comment(&judgment);
     if let Some(judge) = judge_mut(state) {
@@ -1763,5 +1976,131 @@ mod tests {
         handle_action(UiAction::ConfirmPost, &jobs, &demo, &mut state, &tasks);
         assert!(state.pending_post.is_none());
         assert!(state.status.contains("demo or screenshot"));
+    }
+
+    #[test]
+    fn revealed_progress_persists_and_resumes_rating() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("judgments.jsonl");
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let jobs = sample_jobs();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        for _ in 0..3 {
+            handle_action(
+                UiAction::AnswerQuestion(false),
+                &jobs,
+                &config,
+                &mut state,
+                &tasks,
+            );
+        }
+        handle_action(
+            UiAction::ChooseMissing(MissingReason::Unknown),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::ChooseSeverity(Severity::NonCritical),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::Reveal, &jobs, &config, &mut state, &tasks);
+        let progress_path = progress_sidecar_path(&path);
+        assert!(progress_path.exists());
+        assert_eq!(
+            ProgressStore::load(&progress_path)
+                .expect("progress")
+                .get("alice", 42),
+            Some(&JobProgress {
+                job_id: 42,
+                player: "alice".to_string(),
+                blind_cause: Cause::Test,
+                evidence: Evidence::Insufficient,
+                evidence_mark: None,
+                missing_reason: Some(MissingReason::Unknown),
+                severity: Severity::NonCritical,
+                screenshot: 0,
+                show_needle: false,
+                log_source: 0,
+                rating: RatingDraft::default(),
+            })
+        );
+        handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::Inspect(_)));
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        assert_eq!(*judge(&state).session.phase(), Phase::Rating);
+        assert!(judge(&state).revealed.is_some());
+        handle_action(UiAction::Skip, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::Judge(_)));
+        assert!(judge(&state).error.is_some());
+        assert_eq!(*judge(&state).session.phase(), Phase::Rating);
+
+        let mut restarted = state_with_inspect();
+        initialize_state(&config, &jobs, &mut restarted);
+        handle_action(
+            UiAction::StartJudging,
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        assert_eq!(*judge(&restarted).session.phase(), Phase::Rating);
+        assert!(judge(&restarted).revealed.is_some());
+        handle_action(
+            UiAction::ChooseCause(CauseChoice::AgreeWithLlm),
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        handle_action(
+            UiAction::ToggleBisect,
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        handle_action(
+            UiAction::ToggleRestart,
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        handle_action(
+            UiAction::CycleReasons,
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SubmitRating,
+            &jobs,
+            &config,
+            &mut restarted,
+            &tasks,
+        );
+        assert!(judge(&restarted).complete.is_some());
+        assert!(
+            ProgressStore::load(&progress_path)
+                .expect("progress")
+                .get("alice", 42)
+                .is_none()
+        );
     }
 }

@@ -460,6 +460,7 @@ fn exposes_blind_phase_details_for_the_game_ui() {
         })
         .unwrap();
     assert_eq!(session.evidence(), Some(Evidence::Decisive));
+    assert!(session.evidence_mark().is_some());
     session.choose_severity(Severity::NonCritical).unwrap();
     assert_eq!(session.severity(), Some(Severity::NonCritical));
     let mut missing = JudgmentSession::new(123, "test@uefi", "alice", llm());
@@ -485,4 +486,18 @@ fn loads_v1_judgments_when_definitions_version_is_newer() {
     let loaded = load_judgments(&path).unwrap();
     assert_eq!(loaded, vec![judgment]);
     assert_eq!(DEFINITIONS_VERSION, "2");
+}
+
+#[test]
+fn refuses_skip_after_reveal() {
+    let mut session = session_at_rating();
+    assert_eq!(session.skip(), Err(SessionError::AlreadyFinished));
+    assert!(matches!(session.phase(), Phase::Rating));
+    let mut skipped = new_session();
+    skipped.skip().unwrap();
+    assert!(skipped.is_skipped());
+    assert_eq!(skipped.skip(), Err(SessionError::AlreadyFinished));
+    let mut complete = session_at_rating();
+    complete.rate(rating()).unwrap();
+    assert_eq!(complete.skip(), Err(SessionError::AlreadyFinished));
 }

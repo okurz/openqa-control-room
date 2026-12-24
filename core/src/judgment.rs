@@ -283,6 +283,10 @@ impl JudgmentSession {
         self.evidence
     }
 
+    pub fn evidence_mark(&self) -> Option<EvidenceMark> {
+        self.evidence_mark.clone()
+    }
+
     pub fn severity(&self) -> Option<Severity> {
         self.severity
     }
@@ -296,7 +300,7 @@ impl JudgmentSession {
     }
 
     pub fn skip(&mut self) -> Result<(), SessionError> {
-        if matches!(self.phase, Phase::Complete | Phase::Skipped) {
+        if matches!(self.phase, Phase::Rating | Phase::Complete | Phase::Skipped) {
             return Err(SessionError::AlreadyFinished);
         }
         self.phase = Phase::Skipped;

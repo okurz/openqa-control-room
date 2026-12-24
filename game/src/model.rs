@@ -644,7 +644,8 @@ pub fn cause_choices(matches: Option<bool>, blind: Cause) -> Vec<CauseChoice> {
     choices
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct RatingDraft {
     pub cause: Option<CauseRating>,
     pub bisect: Option<GateRating>,
