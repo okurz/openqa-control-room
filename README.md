@@ -40,6 +40,33 @@ Build with the locked dependency set:
 make build
 ```
 
+## Install on openSUSE Tumbleweed
+
+Install the published package with `opi`:
+
+```sh
+sudo zypper install opi
+opi openqa-control-room
+```
+
+Or add the repository explicitly:
+
+```sh
+sudo zypper addrepo https://download.opensuse.org/repositories/home:/okurz:/openqa-control-room/openSUSE_Tumbleweed/ openqa-control-room
+sudo zypper refresh
+sudo zypper install openqa-control-room
+```
+
+Fetch snapshots and start the game:
+
+```sh
+control-room fetch --limit 10
+control-room-game
+```
+
+Without a `./data` directory, the binaries use
+`~/.local/share/openqa-control-room`.
+
 ## Quick start
 
 From a fresh clone:
@@ -78,7 +105,8 @@ The game loads failed/softfailed job snapshots with an LLM comment from
 `--data` and places one machine per job on the factory floor. Players are
 pseudonymous; the name is generated on first start and stored in
 `~/.config/ocr-game/player` unless `--player NAME` is given. Judgments are
-appended to `--judgments` (default `./data/judgments.jsonl`).
+appended to `--judgments` (default: `judgments.jsonl` in the data directory,
+`./data` when present or `~/.local/share/openqa-control-room`).
 
 Game options:
 
