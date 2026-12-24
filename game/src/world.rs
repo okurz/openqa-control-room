@@ -16,7 +16,9 @@ use crate::model::{
     pick_machine,
 };
 use crate::state::{Overlay, UiState};
-use crate::textures::{WorldLook, build_world_look, monitor_material, tangent_mesh};
+use crate::textures::{
+    EffectSprite, WorldLook, build_world_look, effect_sprite, monitor_material, tangent_mesh,
+};
 use crate::ui::UiAssets;
 
 pub const MACHINE_COLUMNS: usize = 5;
@@ -60,9 +62,11 @@ pub struct StatusBeacon {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParticleKind {
-    Fire,
+    Flame,
     Ember,
     Smoke,
+    FireSmoke,
+    Steam,
 }
 
 #[derive(Component)]
@@ -111,7 +115,41 @@ pub struct BurstParticle {
 #[derive(Resource)]
 pub struct WorldEffectAssets {
     pub burst_mesh: Handle<Mesh>,
+    pub flame_core: Handle<StandardMaterial>,
+    pub flame_mid: Handle<StandardMaterial>,
+    pub flame_tail: Handle<StandardMaterial>,
     pub steam: Handle<StandardMaterial>,
+    pub smoke: Handle<StandardMaterial>,
+    pub fire_smoke: Handle<StandardMaterial>,
+    pub steam_wisp: Handle<StandardMaterial>,
+}
+
+#[derive(Resource, Default)]
+pub struct FireIgnition {
+    pub levels: Vec<f32>,
+}
+
+#[derive(Resource)]
+pub struct LightingDimmer {
+    pub level: f32,
+}
+
+impl Default for LightingDimmer {
+    fn default() -> Self {
+        Self { level: 1.0 }
+    }
+}
+
+#[derive(Component)]
+pub struct RoomDirectionalLight(pub f32);
+
+#[derive(Component)]
+pub struct RoomPointLight(pub f32);
+
+impl FireIgnition {
+    pub fn level(&self, job: usize) -> f32 {
+        self.levels.get(job).copied().unwrap_or(1.0)
+    }
 }
 
 #[derive(Resource)]
@@ -120,6 +158,7 @@ pub struct BeaconMaterials {
     pub alarm: Handle<StandardMaterial>,
     pub smoke: Handle<StandardMaterial>,
     pub safe: Handle<StandardMaterial>,
+    pub dark: Handle<StandardMaterial>,
 }
 
 impl BeaconMaterials {
@@ -153,8 +192,8 @@ pub fn setup_world(
     let look = build_world_look(&mut images, &mut materials);
     commands.insert_resource(BeaconMaterials {
         fire: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.2, 0.08, 0.02),
-            emissive: LinearRgba::rgb(18.0, 4.5, 0.3),
+            base_color: Color::srgb(0.22, 0.07, 0.015),
+            emissive: LinearRgba::rgb(16.0, 4.0, 0.25),
             ..default()
         }),
         alarm: materials.add(StandardMaterial {
@@ -163,55 +202,50 @@ pub fn setup_world(
             ..default()
         }),
         smoke: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.25, 0.2, 0.08),
-            emissive: LinearRgba::rgb(7.0, 4.0, 0.3),
+            base_color: Color::srgb(0.09, 0.1, 0.115),
+            emissive: LinearRgba::rgb(0.5, 0.52, 0.58),
             ..default()
         }),
         safe: materials.add(StandardMaterial {
-            base_color: Color::srgb(0.02, 0.25, 0.12),
-            emissive: LinearRgba::rgb(0.6, 12.0, 3.0),
+            base_color: Color::srgb(0.02, 0.3, 0.14),
+            emissive: LinearRgba::rgb(0.25, 6.5, 1.5),
+            ..default()
+        }),
+        dark: materials.add(StandardMaterial {
+            base_color: Color::srgb(0.015, 0.018, 0.024),
+            perceptual_roughness: 0.85,
             ..default()
         }),
     });
 
-    let fire_core = materials.add(StandardMaterial {
-        base_color: Color::BLACK,
-        emissive: LinearRgba::rgb(85.0, 52.0, 14.0),
+    let flame_texture = effect_sprite(&mut images, EffectSprite::Flame);
+    let smoke_texture = effect_sprite(&mut images, EffectSprite::Smoke);
+    let flame_material = |color: Color| StandardMaterial {
+        base_color: color,
+        base_color_texture: Some(flame_texture.clone()),
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
         ..default()
-    });
-    let fire_a = materials.add(StandardMaterial {
-        base_color: Color::BLACK,
-        emissive: LinearRgba::rgb(48.0, 12.0, 0.6),
-        ..default()
-    });
-    let fire_b = materials.add(StandardMaterial {
-        base_color: Color::BLACK,
-        emissive: LinearRgba::rgb(28.0, 3.0, 0.2),
-        ..default()
-    });
+    };
+    let flame_core = materials.add(flame_material(Color::linear_rgb(6.0, 4.8, 3.0)));
+    let flame_mid = materials.add(flame_material(Color::linear_rgb(4.8, 1.9, 0.42)));
+    let flame_tail = materials.add(flame_material(Color::linear_rgb(2.0, 0.25, 0.03)));
     let ember_material = materials.add(StandardMaterial {
         base_color: Color::BLACK,
-        emissive: LinearRgba::rgb(110.0, 38.0, 2.0),
+        emissive: LinearRgba::rgb(70.0, 24.0, 1.5),
         ..default()
     });
-    let smoke_a = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.45, 0.47, 0.5, 0.4),
+    let sprite_material = |color: Color| StandardMaterial {
+        base_color: color,
+        base_color_texture: Some(smoke_texture.clone()),
         alpha_mode: AlphaMode::Blend,
         unlit: true,
         ..default()
-    });
-    let smoke_b = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.3, 0.32, 0.35, 0.34),
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        ..default()
-    });
-    let steam = materials.add(StandardMaterial {
-        base_color: Color::srgba(0.78, 0.86, 0.94, 0.34),
-        alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        ..default()
-    });
+    };
+    let smoke = materials.add(sprite_material(Color::srgba(0.11, 0.115, 0.13, 0.85)));
+    let fire_smoke = materials.add(sprite_material(Color::srgba(0.075, 0.08, 0.09, 0.38)));
+    let steam_wisp = materials.add(sprite_material(Color::srgba(0.82, 0.9, 0.98, 0.34)));
+    let steam = materials.add(sprite_material(Color::srgba(0.8, 0.88, 0.95, 0.4)));
     let dust = materials.add(StandardMaterial {
         base_color: Color::srgba(0.72, 0.86, 1.0, 0.32),
         alpha_mode: AlphaMode::Blend,
@@ -233,6 +267,7 @@ pub fn setup_world(
     });
 
     commands.spawn((
+        RoomDirectionalLight(2600.0),
         DirectionalLight {
             color: Color::srgb(0.65, 0.78, 1.0),
             illuminance: 2600.0,
@@ -249,6 +284,7 @@ pub fn setup_world(
             Color::srgb(1.0, 0.72, 0.48)
         };
         commands.spawn((
+            RoomPointLight(1_100_000.0),
             PointLight {
                 color,
                 intensity: 1_100_000.0,
@@ -263,10 +299,9 @@ pub fn setup_world(
     spawn_room(&mut commands, &mut meshes, &look);
 
     let positions = machine_positions(&jobs);
-    let sphere_mesh = meshes.add(Sphere::new(0.14).mesh().uv(10, 6));
-    let ember_mesh = meshes.add(Sphere::new(0.05).mesh().uv(6, 4));
-    let smoke_mesh = meshes.add(Sphere::new(0.18).mesh().uv(10, 6));
-    let burst_mesh = meshes.add(Sphere::new(0.14).mesh().uv(8, 5));
+    let ember_mesh = meshes.add(Sphere::new(0.022).mesh().uv(6, 4));
+    let billboard_mesh = meshes.add(Rectangle::new(1.0, 1.0));
+    let burst_mesh = billboard_mesh.clone();
     let dust_mesh = meshes.add(Sphere::new(0.016).mesh().uv(4, 3));
 
     let mesh_base = tangent_mesh(&mut meshes, Cuboid::new(1.7, 0.5, 1.3).into());
@@ -275,7 +310,6 @@ pub fn setup_world(
     let mesh_bezel = tangent_mesh(&mut meshes, Cuboid::new(1.4, 0.96, 0.1).into());
     let mesh_screen = tangent_mesh(&mut meshes, Rectangle::new(1.24, 0.78).into());
     let mesh_scanline = meshes.add(Rectangle::new(1.24, 0.78));
-    let mesh_glow = meshes.add(Rectangle::new(1.36, 0.9));
     let mesh_vent = tangent_mesh(&mut meshes, Cylinder::new(0.1, 0.5).into());
     let mesh_neck = tangent_mesh(&mut meshes, Cylinder::new(0.12, 0.36).into());
     let mesh_cap = tangent_mesh(&mut meshes, Cuboid::new(0.5, 0.12, 0.3).into());
@@ -325,11 +359,6 @@ pub fn setup_world(
                     Mesh3d(mesh_bezel.clone()),
                     MeshMaterial3d(look.bezel.clone()),
                     Transform::from_xyz(0.0, 1.95, 0.53),
-                ));
-                parent.spawn((
-                    Mesh3d(mesh_glow.clone()),
-                    MeshMaterial3d(look.monitor_glow.clone()),
-                    Transform::from_xyz(0.0, 1.95, 0.56),
                 ));
                 parent.spawn((
                     Mesh3d(mesh_screen.clone()),
@@ -387,43 +416,42 @@ pub fn setup_world(
             Transform::from_xyz(position[0], 2.65, position[2] + 0.15),
         ));
 
-        for particle in 0..14 {
-            let local_seed = seed + particle as f32 * 0.613;
-            let x = ((particle * 7) % 11) as f32 / 10.0 - 0.5;
-            let z = ((particle * 5) % 9) as f32 / 9.0 - 0.45;
-            let base_pos = Vec3::new(position[0] + x * 0.5, 2.55, position[2] + 0.1 + z * 0.38);
-            let material = match particle % 4 {
-                0 => fire_core.clone(),
-                1 | 2 => fire_a.clone(),
-                _ => fire_b.clone(),
-            };
+        for particle in 0..16 {
+            let local_seed = seed + particle as f32 * 0.618;
+            let x = ((particle * 7) % 13) as f32 / 12.0 - 0.5;
+            let z = ((particle * 5) % 9) as f32 / 8.0 - 0.5;
+            let base_pos = Vec3::new(
+                position[0] + x * 0.62,
+                2.48 + (particle % 3) as f32 * 0.04,
+                position[2] + 0.15 + z * 0.36,
+            );
             commands.spawn((
                 FireParticle {
                     job: index,
-                    kind: ParticleKind::Fire,
+                    kind: ParticleKind::Flame,
                     base: base_pos,
                     seed: local_seed,
-                    speed: 0.65 + (particle % 4) as f32 * 0.08,
+                    speed: 0.42 + (particle % 5) as f32 * 0.045,
                 },
-                Mesh3d(sphere_mesh.clone()),
-                MeshMaterial3d(material),
+                Mesh3d(billboard_mesh.clone()),
+                MeshMaterial3d(flame_mid.clone()),
                 Transform::from_translation(base_pos),
                 Visibility::Hidden,
                 NotShadowCaster,
             ));
         }
-        for particle in 0..8 {
+        for particle in 0..4 {
             let local_seed = seed + particle as f32 * 1.17;
             let x = ((particle * 5) % 9) as f32 / 8.0 - 0.5;
             let z = ((particle * 3) % 7) as f32 / 6.0 - 0.5;
-            let base_pos = Vec3::new(position[0] + x * 0.55, 2.68, position[2] + 0.15 + z * 0.4);
+            let base_pos = Vec3::new(position[0] + x * 0.42, 2.62, position[2] + 0.15 + z * 0.28);
             commands.spawn((
                 FireParticle {
                     job: index,
                     kind: ParticleKind::Ember,
                     base: base_pos,
                     seed: local_seed,
-                    speed: 0.5 + (particle % 3) as f32 * 0.13,
+                    speed: 0.45 + (particle % 3) as f32 * 0.1,
                 },
                 Mesh3d(ember_mesh.clone()),
                 MeshMaterial3d(ember_material.clone()),
@@ -432,26 +460,65 @@ pub fn setup_world(
                 NotShadowCaster,
             ));
         }
-        for particle in 0..12 {
+        for particle in 0..8 {
             let local_seed = seed + particle as f32 * 0.87;
             let x = ((particle * 5) % 13) as f32 / 12.0 - 0.5;
             let z = ((particle * 3) % 7) as f32 / 7.0 - 0.5;
-            let base_pos = Vec3::new(position[0] + x * 0.7, 2.35, position[2] + 0.15 + z * 0.5);
-            let material = if particle % 2 == 0 {
-                smoke_a.clone()
-            } else {
-                smoke_b.clone()
-            };
+            let base_pos = Vec3::new(position[0] + x * 0.65, 2.4, position[2] + 0.15 + z * 0.45);
             commands.spawn((
                 FireParticle {
                     job: index,
                     kind: ParticleKind::Smoke,
                     base: base_pos,
                     seed: local_seed,
-                    speed: 0.35 + (particle % 3) as f32 * 0.07,
+                    speed: 0.24 + (particle % 3) as f32 * 0.045,
                 },
-                Mesh3d(smoke_mesh.clone()),
-                MeshMaterial3d(material),
+                Mesh3d(billboard_mesh.clone()),
+                MeshMaterial3d(smoke.clone()),
+                Transform::from_translation(base_pos),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
+        for particle in 0..4 {
+            let local_seed = seed + particle as f32 * 1.37;
+            let x = ((particle * 5) % 9) as f32 / 8.0 - 0.5;
+            let z = ((particle * 3) % 7) as f32 / 6.0 - 0.5;
+            let base_pos = Vec3::new(
+                position[0] + x * 0.36,
+                3.22 + (particle % 2) as f32 * 0.12,
+                position[2] + 0.15 + z * 0.24,
+            );
+            commands.spawn((
+                FireParticle {
+                    job: index,
+                    kind: ParticleKind::FireSmoke,
+                    base: base_pos,
+                    seed: local_seed,
+                    speed: 0.16 + (particle % 3) as f32 * 0.03,
+                },
+                Mesh3d(billboard_mesh.clone()),
+                MeshMaterial3d(fire_smoke.clone()),
+                Transform::from_translation(base_pos),
+                Visibility::Hidden,
+                NotShadowCaster,
+            ));
+        }
+        for particle in 0..5 {
+            let local_seed = seed + particle as f32 * 1.57;
+            let x = ((particle * 3) % 9) as f32 / 8.0 - 0.5;
+            let z = ((particle * 5) % 7) as f32 / 6.0 - 0.5;
+            let base_pos = Vec3::new(position[0] + x * 0.5, 2.45, position[2] + 0.15 + z * 0.32);
+            commands.spawn((
+                FireParticle {
+                    job: index,
+                    kind: ParticleKind::Steam,
+                    base: base_pos,
+                    seed: local_seed,
+                    speed: 0.26 + (particle % 3) as f32 * 0.04,
+                },
+                Mesh3d(billboard_mesh.clone()),
+                MeshMaterial3d(steam_wisp.clone()),
                 Transform::from_translation(base_pos),
                 Visibility::Hidden,
                 NotShadowCaster,
@@ -537,7 +604,18 @@ pub fn setup_world(
         ));
     }
 
-    commands.insert_resource(WorldEffectAssets { burst_mesh, steam });
+    commands.insert_resource(WorldEffectAssets {
+        burst_mesh,
+        flame_core,
+        flame_mid,
+        flame_tail,
+        steam,
+        smoke,
+        fire_smoke,
+        steam_wisp,
+    });
+    commands.insert_resource(FireIgnition::default());
+    commands.insert_resource(LightingDimmer::default());
 
     commands
         .spawn((
@@ -830,28 +908,74 @@ pub fn update_player_and_target(
     }
 }
 
+type EffectCameraQuery<'w, 's> = Query<
+    'w,
+    's,
+    &'static Transform,
+    (
+        With<FirstPersonCamera>,
+        Without<FireParticle>,
+        Without<AlarmBeam>,
+    ),
+>;
+
+type EffectParticleQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static FireParticle,
+        &'static mut Transform,
+        &'static mut Visibility,
+        &'static mut MeshMaterial3d<StandardMaterial>,
+    ),
+    (Without<AlarmBeam>, Without<StatusBeacon>),
+>;
+
+type EffectBeamQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static AlarmBeam,
+        &'static mut Transform,
+        &'static mut Visibility,
+    ),
+    (Without<FireParticle>, Without<FirstPersonCamera>),
+>;
+
+#[allow(clippy::too_many_arguments)]
 pub fn update_world_effects(
     time: Res<Time>,
     state: Res<UiState>,
     beacons: Res<BeaconMaterials>,
-    mut particles: Query<(&FireParticle, &mut Transform, &mut Visibility), Without<AlarmBeam>>,
-    mut beams: Query<(&AlarmBeam, &mut Transform, &mut Visibility), Without<FireParticle>>,
-    mut beacon_query: Query<(&mut StatusBeacon, &mut MeshMaterial3d<StandardMaterial>)>,
+    effects: Res<WorldEffectAssets>,
+    ignition: Res<FireIgnition>,
+    camera_query: EffectCameraQuery,
+    mut particles: EffectParticleQuery,
+    mut beams: EffectBeamQuery,
+    mut beacon_query: Query<
+        (&mut StatusBeacon, &mut MeshMaterial3d<StandardMaterial>),
+        Without<FireParticle>,
+    >,
 ) {
     let elapsed = time.elapsed_secs();
-    for (particle, mut transform, mut visibility) in &mut particles {
+    let camera_rotation = camera_query
+        .single()
+        .map(|transform| transform.rotation)
+        .unwrap_or(Quat::IDENTITY);
+    for (particle, mut transform, mut visibility, mut material) in &mut particles {
         let outcome = state
             .outcomes
             .get(particle.job)
             .copied()
             .unwrap_or(MachineOutcome::Fire);
-        let active = matches!(
-            (particle.kind, outcome),
-            (
-                ParticleKind::Fire | ParticleKind::Ember,
-                MachineOutcome::Fire
-            ) | (ParticleKind::Smoke, MachineOutcome::Smoke)
-        );
+        let ignite = ignition.level(particle.job);
+        let active = match particle.kind {
+            ParticleKind::Flame | ParticleKind::Ember | ParticleKind::FireSmoke => {
+                outcome == MachineOutcome::Fire && ignite > 0.02
+            }
+            ParticleKind::Smoke => outcome == MachineOutcome::Smoke,
+            ParticleKind::Steam => outcome == MachineOutcome::Safe,
+        };
         *visibility = if active {
             Visibility::Visible
         } else {
@@ -861,22 +985,82 @@ pub fn update_world_effects(
             continue;
         }
         let cycle = (elapsed * particle.speed + particle.seed).rem_euclid(1.0);
-        let (rise, spread, scale_base) = match particle.kind {
-            ParticleKind::Fire => (2.1, 0.28, 0.14 + cycle * 0.35),
-            ParticleKind::Ember => (3.4, 0.52, 0.55 + cycle * 0.4),
-            ParticleKind::Smoke => (2.3, 0.55, 0.22 + cycle * 0.75),
-        };
-        let fade = match particle.kind {
-            ParticleKind::Fire => (1.0 - cycle).powf(0.7),
-            ParticleKind::Ember => {
-                (0.45 + 0.55 * (elapsed * 11.0 + particle.seed * 3.0).sin().abs()) * (1.0 - cycle)
+        match particle.kind {
+            ParticleKind::Flame => {
+                let rise = 1.5;
+                let sway = 0.12 * cycle;
+                let x = particle.base.x + (elapsed * 3.3 + particle.seed * 9.0).sin() * sway;
+                let z = particle.base.z + (elapsed * 2.7 + particle.seed * 7.0).cos() * sway * 0.65;
+                let y = particle.base.y + cycle * rise * (0.55 + 0.45 * ignite);
+                let flicker = 0.86
+                    + 0.14 * (elapsed * 17.0 + particle.seed * 23.0).sin()
+                    + 0.08 * (elapsed * 29.0 + particle.seed * 11.0).cos();
+                let width =
+                    (0.5 * (1.0 - cycle * 0.55) * (0.55 + 0.45 * ignite) * flicker).max(0.05);
+                let height =
+                    (0.92 * (1.0 - cycle * 0.35) * (0.45 + 0.55 * ignite) * (0.9 + 0.1 * flicker))
+                        .max(0.06);
+                transform.translation = Vec3::new(x, y, z);
+                transform.rotation = camera_rotation;
+                transform.scale = Vec3::new(width, height, 1.0);
+                let handle = if cycle < 0.28 {
+                    &effects.flame_core
+                } else if cycle < 0.66 {
+                    &effects.flame_mid
+                } else {
+                    &effects.flame_tail
+                };
+                if material.0 != *handle {
+                    material.0 = handle.clone();
+                }
             }
-            ParticleKind::Smoke => (1.0 - cycle).powf(0.9),
-        };
-        let sway_x = (elapsed * 2.1 + particle.seed * 7.0).sin() * spread * (0.3 + cycle);
-        let sway_z = (elapsed * 1.7 + particle.seed * 5.0).cos() * spread * (0.3 + cycle);
-        transform.translation = particle.base + Vec3::new(sway_x, cycle * rise, sway_z);
-        transform.scale = Vec3::splat((scale_base * fade.max(0.05)).max(0.05));
+            ParticleKind::Ember => {
+                let rise = 3.3;
+                let spread = 0.36;
+                let x = particle.base.x
+                    + (elapsed * 1.9 + particle.seed * 7.0).sin() * spread * (0.25 + cycle);
+                let z = particle.base.z
+                    + (elapsed * 1.4 + particle.seed * 5.0).cos() * spread * (0.25 + cycle);
+                transform.translation = Vec3::new(x, particle.base.y + cycle * rise, z);
+                transform.rotation = camera_rotation;
+                let shimmer = 0.75 + 0.25 * (elapsed * 13.0 + particle.seed * 17.0).sin().abs();
+                let size = (0.85 - cycle * 0.45) * (0.4 + 0.6 * ignite) * shimmer;
+                transform.scale = Vec3::splat(size.max(0.15));
+            }
+            ParticleKind::Smoke => {
+                let rise = 3.0;
+                let scale = 0.7 + cycle * 1.5;
+                let x = particle.base.x
+                    + (elapsed * 0.9 + particle.seed * 4.0).sin() * 0.35 * (0.2 + cycle);
+                let z = particle.base.z
+                    + (elapsed * 0.8 + particle.seed * 3.0).cos() * 0.28 * (0.2 + cycle);
+                transform.translation = Vec3::new(x, particle.base.y + cycle * rise, z);
+                transform.rotation = camera_rotation;
+                transform.scale = Vec3::new(scale * 1.1, scale, 1.0);
+            }
+            ParticleKind::FireSmoke => {
+                let rise = 2.1;
+                let scale = 0.35 + cycle * 0.75;
+                let x = particle.base.x
+                    + (elapsed * 1.1 + particle.seed * 5.0).sin() * 0.24 * (0.2 + cycle);
+                let z = particle.base.z
+                    + (elapsed * 0.9 + particle.seed * 4.0).cos() * 0.2 * (0.2 + cycle);
+                transform.translation = Vec3::new(x, particle.base.y + cycle * rise, z);
+                transform.rotation = camera_rotation;
+                transform.scale = Vec3::new(scale, scale * 1.15, 1.0);
+            }
+            ParticleKind::Steam => {
+                let rise = 2.2;
+                let scale = 0.4 + cycle * 0.8;
+                let x = particle.base.x
+                    + (elapsed * 1.0 + particle.seed * 6.0).sin() * 0.22 * (0.2 + cycle);
+                let z = particle.base.z
+                    + (elapsed * 0.85 + particle.seed * 4.0).cos() * 0.18 * (0.2 + cycle);
+                transform.translation = Vec3::new(x, particle.base.y + cycle * rise, z);
+                transform.rotation = camera_rotation;
+                transform.scale = Vec3::new(scale, scale * 1.1, 1.0);
+            }
+        }
     }
     for (beam, mut transform, mut visibility) in &mut beams {
         let outcome = state
@@ -901,16 +1085,40 @@ pub fn update_world_effects(
             .get(beacon.job)
             .copied()
             .unwrap_or(MachineOutcome::Fire);
-        if beacon.applied != outcome {
+        let wanted = if outcome == MachineOutcome::Fire && ignition.level(beacon.job) <= 0.02 {
+            beacons.dark.clone()
+        } else {
+            beacons.handle(outcome)
+        };
+        if beacon.applied != outcome || material.0 != wanted {
             beacon.applied = outcome;
-            material.0 = beacons.handle(outcome);
+            material.0 = wanted;
         }
+    }
+}
+
+pub fn update_room_lighting(
+    dimmer: Res<LightingDimmer>,
+    mut directional: Query<(&RoomDirectionalLight, &mut DirectionalLight)>,
+    mut points: Query<(&RoomPointLight, &mut PointLight)>,
+    mut ambient: Query<&mut AmbientLight, With<FirstPersonCamera>>,
+) {
+    let level = dimmer.level.clamp(0.0, 1.5);
+    for (base, mut light) in &mut directional {
+        light.illuminance = base.0 * level;
+    }
+    for (base, mut light) in &mut points {
+        light.intensity = base.0 * level;
+    }
+    for mut light in &mut ambient {
+        light.brightness = 120.0 * level;
     }
 }
 
 pub fn update_machine_lights(
     time: Res<Time>,
     state: Res<UiState>,
+    ignition: Res<FireIgnition>,
     mut fire_lights: Query<(&FireLight, &mut PointLight, &mut Transform)>,
     mut alarm_lights: Query<(&AlarmLight, &mut PointLight), Without<FireLight>>,
 ) {
@@ -921,15 +1129,30 @@ pub fn update_machine_lights(
             .get(light.job)
             .copied()
             .unwrap_or(MachineOutcome::Fire);
-        let active = outcome == MachineOutcome::Fire;
-        if active {
-            let flicker = 0.72
-                + 0.2 * (elapsed * 11.0 + light.seed * 3.0).sin()
-                + 0.12 * (elapsed * 23.0 + light.seed * 7.0).sin();
-            point.intensity = (180_000.0 * flicker).max(0.0);
-            transform.scale = Vec3::ONE * (0.96 + 0.08 * flicker);
-        } else {
-            point.intensity = 0.0;
+        let activeness = ignition.level(light.job);
+        match outcome {
+            MachineOutcome::Fire if activeness > 0.02 => {
+                point.color = Color::srgb(1.0, 0.43, 0.14);
+                let flicker = 0.72
+                    + 0.2 * (elapsed * 11.0 + light.seed * 3.0).sin()
+                    + 0.12 * (elapsed * 23.0 + light.seed * 7.0).sin();
+                point.intensity = (180_000.0 * flicker * activeness).max(0.0);
+                transform.scale = Vec3::ONE * (0.96 + 0.08 * flicker);
+            }
+            MachineOutcome::Safe => {
+                point.color = Color::srgb(0.25, 1.0, 0.45);
+                point.intensity = 70_000.0;
+                transform.scale = Vec3::ONE;
+            }
+            MachineOutcome::Smoke => {
+                point.color = Color::srgb(0.4, 0.45, 0.55);
+                point.intensity = 18_000.0;
+                transform.scale = Vec3::ONE;
+            }
+            _ => {
+                point.intensity = 0.0;
+                transform.scale = Vec3::ONE;
+            }
         }
     }
     for (light, mut point) in &mut alarm_lights {
@@ -1012,9 +1235,14 @@ pub fn spawn_outcome_effects(
 pub fn update_burst_particles(
     time: Res<Time>,
     mut commands: Commands,
-    mut particles: Query<(Entity, &mut BurstParticle, &mut Transform)>,
+    camera_query: Query<&Transform, (With<FirstPersonCamera>, Without<BurstParticle>)>,
+    mut particles: Query<(Entity, &mut BurstParticle, &mut Transform), Without<FirstPersonCamera>>,
 ) {
     let delta = time.delta_secs();
+    let camera_rotation = camera_query
+        .single()
+        .map(|transform| transform.rotation)
+        .unwrap_or(Quat::IDENTITY);
     for (entity, mut burst, mut transform) in &mut particles {
         burst.age += delta;
         if burst.age >= burst.life {
@@ -1028,8 +1256,9 @@ pub fn update_burst_particles(
             (burst.spin * 1.3 + t * 4.2).cos() * 0.18 * t,
         );
         transform.translation = burst.base + burst.velocity * t + swirl + Vec3::Y * (-0.22 * t * t);
-        let scale = (0.45 + t / burst.life * 2.1).min(2.6);
-        transform.scale = Vec3::splat(scale);
+        transform.rotation = camera_rotation;
+        let scale = (0.55 + t / burst.life * 2.0).min(2.5);
+        transform.scale = Vec3::new(scale, scale, 1.0);
     }
 }
 
@@ -1049,6 +1278,8 @@ pub fn update_world_labels(
     camera_query: Query<(&Camera, &GlobalTransform), With<FirstPersonCamera>>,
     jobs: Res<Jobs>,
     state: Res<UiState>,
+    config: Res<Config>,
+    ignition: Res<FireIgnition>,
     mut labels: Query<(
         &mut WorldLabel,
         &mut Node,
@@ -1075,7 +1306,11 @@ pub fn update_world_labels(
             color.0 = tint;
             *border = BorderColor::all(tint);
         }
-        if overlay_open {
+        if overlay_open
+            || (config.record_mode()
+                && outcome == MachineOutcome::Fire
+                && ignition.level(label.job) <= 0.02)
+        {
             node.display = Display::None;
             continue;
         }

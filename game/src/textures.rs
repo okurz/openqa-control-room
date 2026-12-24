@@ -1,7 +1,7 @@
 use std::f32::consts::TAU;
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::Image;
+use bevy::image::{Image, ImageSampler, ImageSamplerDescriptor};
 use bevy::math::Affine2;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
@@ -17,21 +17,63 @@ pub struct WorldLook {
     pub bezel: Handle<StandardMaterial>,
     pub hazard: Handle<StandardMaterial>,
     pub monitor_scanlines: Handle<StandardMaterial>,
-    pub monitor_glow: Handle<StandardMaterial>,
 }
 
-fn make_image(width: u32, height: u32, format: TextureFormat, pixels: Vec<u8>) -> Image {
-    Image::new(
+pub enum EffectSprite {
+    Flame,
+    Smoke,
+}
+
+fn mip_chain_rgba(pixels: &[u8], size: u32) -> (Vec<u8>, u32) {
+    let mut chain = pixels.to_vec();
+    let mut levels = 1;
+    let mut current_size = size as usize;
+    let mut current = pixels.to_vec();
+    while current_size > 1 {
+        let next_size = (current_size / 2).max(1);
+        let mut next = Vec::with_capacity(next_size * next_size * 4);
+        for y in 0..next_size {
+            for x in 0..next_size {
+                let mut sum = [0u32; 4];
+                for dy in 0..2 {
+                    for dx in 0..2 {
+                        let sx = (x * 2 + dx).min(current_size - 1);
+                        let sy = (y * 2 + dy).min(current_size - 1);
+                        let offset = (sy * current_size + sx) * 4;
+                        for (channel, value) in sum.iter_mut().enumerate() {
+                            *value += current[offset + channel] as u32;
+                        }
+                    }
+                }
+                for value in sum {
+                    next.push((value / 4) as u8);
+                }
+            }
+        }
+        chain.extend_from_slice(&next);
+        current = next;
+        current_size = next_size;
+        levels += 1;
+    }
+    (chain, levels)
+}
+
+fn make_mipmapped_image(size: u32, format: TextureFormat, pixels: Vec<u8>) -> Image {
+    let (chain, levels) = mip_chain_rgba(&pixels, size);
+    let mut image = Image::new_uninit(
         Extent3d {
-            width,
-            height,
+            width: size,
+            height: size,
             depth_or_array_layers: 1,
         },
         TextureDimension::D2,
-        pixels,
         format,
         RenderAssetUsages::RENDER_WORLD | RenderAssetUsages::MAIN_WORLD,
-    )
+    );
+    image.data = Some(chain);
+    image.texture_descriptor.mip_level_count = levels;
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor::linear());
+    image
 }
 
 fn hash2(x: u32, y: u32, seed: u32) -> f32 {
@@ -213,33 +255,155 @@ fn wall_maps() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
 }
 
 fn brushed_maps() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
-    const SIZE: usize = 128;
+    const SIZE: usize = 256;
     let mut color = Vec::with_capacity(SIZE * SIZE * 4);
     let mut rough = Vec::with_capacity(SIZE * SIZE * 4);
     let mut height = vec![0.0_f32; SIZE * SIZE];
     for y in 0..SIZE {
         for x in 0..SIZE {
-            let streak = smooth_noise(x as f32 * 0.025, y as f32 * 0.55, 41);
-            let fine = smooth_noise(x as f32 * 0.09, y as f32 * 1.1, 51);
-            let shade = 0.46 + streak * 0.11 + fine * 0.035;
+            let fx = x as f32;
+            let fy = y as f32;
+            let broad = smooth_noise(fx * 0.012, fy * 0.012, 41);
+            let brush = smooth_noise(fx * 0.06, fy * 0.018, 43);
+            let panel_x = x % 128;
+            let panel_y = y % 128;
+            let seam = panel_x < 2 || panel_y < 2;
+            let seam_highlight = panel_x == 2 || panel_y == 2;
+            let bolt = [(16, 16), (112, 16), (16, 112), (112, 112)]
+                .iter()
+                .any(|(bx, by)| {
+                    let dx = panel_x as i32 - *bx;
+                    let dy = panel_y as i32 - *by;
+                    dx * dx + dy * dy <= 22
+                });
+            let mut vent = false;
+            let mut vent_frame = false;
+            if (162..=224).contains(&y) {
+                for start in [28usize, 156usize] {
+                    if (start..start + 72).contains(&x) {
+                        let local_x = x - start;
+                        let local_y = y - 162;
+                        vent_frame = !(6..66).contains(&local_x) || !(4..58).contains(&local_y);
+                        vent = !vent_frame && (local_y % 12) < 5 && (6..66).contains(&local_x);
+                    }
+                }
+            }
+            let mut shade = 0.40 + broad * 0.05 + brush * 0.018;
+            if bolt {
+                shade = 0.56;
+            }
+            if seam {
+                shade = 0.14;
+            } else if seam_highlight {
+                shade += 0.05;
+            }
+            if vent_frame {
+                shade = 0.30;
+            }
+            if vent {
+                shade = 0.08;
+            }
             color.extend_from_slice(&[
                 (shade * 0.87 * 255.0) as u8,
                 (shade * 0.93 * 255.0) as u8,
                 (shade * 1.02 * 255.0) as u8,
                 255,
             ]);
-            let roughness = (0.38 + fine * 0.18 + streak * 0.12).clamp(0.2, 1.0);
+            let roughness = if seam || vent || vent_frame {
+                0.74
+            } else {
+                (0.44 + broad * 0.08 + brush * 0.04).clamp(0.3, 0.7)
+            };
+            let metallic = if vent || vent_frame { 0.38 } else { 0.78 };
             rough.extend_from_slice(&[
                 (roughness * 255.0) as u8,
                 (roughness * 255.0) as u8,
-                (0.82 * 255.0) as u8,
+                (metallic * 255.0) as u8,
                 255,
             ]);
-            height[y * SIZE + x] = streak * 0.45 + fine * 0.12;
+            let mut h = 0.55 + broad * 0.05 + brush * 0.03;
+            if bolt {
+                h = 0.88;
+            }
+            if seam {
+                h = 0.18;
+            }
+            if vent_frame {
+                h = 0.30;
+            }
+            if vent {
+                h = 0.05;
+            }
+            height[y * SIZE + x] = h;
         }
     }
-    let normal = normal_from_height(&height, SIZE, SIZE, 2.0);
+    let normal = normal_from_height(&height, SIZE, SIZE, 1.6);
     (color, normal, rough)
+}
+
+fn flame_sprite() -> Vec<u8> {
+    const SIZE: usize = 128;
+    let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let u = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let v = 1.0 - (y as f32 + 0.5) / SIZE as f32;
+            let wobble = (smooth_noise(x as f32 * 0.035, y as f32 * 0.05, 101) - 0.5) * 0.45;
+            let center = wobble * v * v * 0.8;
+            let dx = (u - center).abs();
+            let envelope = if v < 0.18 {
+                (v / 0.18).sqrt()
+            } else {
+                ((1.0 - v) / 0.82).powf(0.8)
+            };
+            let half_width = 0.58 * envelope.max(0.02);
+            let across = (dx / half_width).clamp(0.0, 1.0);
+            let edge = 1.0 - across;
+            let mut alpha = edge.powf(1.7);
+            alpha *= (v / 0.10).clamp(0.0, 1.0).sqrt();
+            alpha *= ((1.0 - v) / 0.18).clamp(0.0, 1.0).sqrt();
+            let noise = smooth_noise(x as f32 * 0.055 + y as f32 * 0.02, y as f32 * 0.045, 103);
+            alpha *= 0.72 + 0.28 * noise;
+            let heat = (edge * (1.0 - v * 0.55)).clamp(0.0, 1.0).powf(0.8);
+            let luma = 0.55 + 0.45 * heat;
+            pixels.extend_from_slice(&[
+                (255.0 * luma) as u8,
+                (240.0 * luma) as u8,
+                (205.0 * luma) as u8,
+                (alpha.clamp(0.0, 1.0) * 255.0) as u8,
+            ]);
+        }
+    }
+    pixels
+}
+
+fn smoke_sprite() -> Vec<u8> {
+    const SIZE: usize = 128;
+    let mut pixels = Vec::with_capacity(SIZE * SIZE * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let u = (x as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let v = (y as f32 + 0.5) / SIZE as f32 * 2.0 - 1.0;
+            let radius = (u * u + v * v).sqrt();
+            let cloud = smooth_noise(x as f32 * 0.06, y as f32 * 0.06, 131) * 0.6
+                + smooth_noise(x as f32 * 0.13, y as f32 * 0.13, 137) * 0.4;
+            let alpha = ((1.0 - radius).max(0.0).powf(1.8) * (0.55 + 0.45 * cloud)).clamp(0.0, 1.0);
+            pixels.extend_from_slice(&[240, 242, 245, (alpha * 255.0) as u8]);
+        }
+    }
+    pixels
+}
+
+pub fn effect_sprite(images: &mut Assets<Image>, kind: EffectSprite) -> Handle<Image> {
+    let pixels = match kind {
+        EffectSprite::Flame => flame_sprite(),
+        EffectSprite::Smoke => smoke_sprite(),
+    };
+    images.add(make_mipmapped_image(
+        128,
+        TextureFormat::Rgba8UnormSrgb,
+        pixels,
+    ))
 }
 
 fn hazard_map() -> (Vec<u8>, Vec<u8>) {
@@ -300,7 +464,7 @@ fn add_map(
     size: u32,
     format: TextureFormat,
 ) -> Handle<Image> {
-    images.add(make_image(size, size, format, pixels))
+    images.add(make_mipmapped_image(size, format, pixels))
 }
 
 pub fn build_world_look(
@@ -358,26 +522,25 @@ pub fn build_world_look(
     let machine_bodies = [
         materials.add(brushed_material(
             Color::srgb(0.72, 0.78, 0.88),
-            Vec2::new(1.4, 1.0),
+            Vec2::new(1.0, 1.0),
         )),
         materials.add(brushed_material(
             Color::srgb(0.86, 0.78, 0.62),
-            Vec2::new(1.4, 1.0),
+            Vec2::new(1.0, 1.0),
         )),
         materials.add(brushed_material(
             Color::srgb(0.72, 0.63, 0.82),
-            Vec2::new(1.4, 1.0),
+            Vec2::new(1.0, 1.0),
         )),
     ];
     let machine_dark = materials.add(brushed_material(
         Color::srgb(0.34, 0.38, 0.44),
-        Vec2::new(1.2, 1.2),
+        Vec2::new(1.0, 1.0),
     ));
     let bezel = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.05, 0.07, 0.1),
-        emissive: LinearRgba::rgb(0.04, 0.12, 0.2),
-        perceptual_roughness: 0.28,
-        metallic: 0.82,
+        base_color: Color::srgb(0.03, 0.04, 0.055),
+        perceptual_roughness: 0.55,
+        metallic: 0.45,
         ..default()
     });
 
@@ -399,13 +562,6 @@ pub fn build_world_look(
         base_color: Color::WHITE,
         base_color_texture: Some(scanlines),
         alpha_mode: AlphaMode::Blend,
-        unlit: true,
-        ..default()
-    });
-    let monitor_glow = materials.add(StandardMaterial {
-        base_color: Color::srgb(0.02, 0.04, 0.055),
-        emissive: LinearRgba::rgb(0.25, 0.8, 1.2),
-        alpha_mode: AlphaMode::Add,
         unlit: true,
         ..default()
     });
@@ -432,7 +588,6 @@ pub fn build_world_look(
         bezel,
         hazard,
         monitor_scanlines,
-        monitor_glow,
     }
 }
 
@@ -476,8 +631,23 @@ mod tests {
         assert!(scanline_map().iter().any(|value| *value > 0));
         let (wall_color, _, _) = wall_maps();
         assert_eq!(wall_color.len(), 256 * 256 * 4);
-        let (brushed, _, _) = brushed_maps();
-        assert_eq!(brushed.len(), 128 * 128 * 4);
+        let (brushed, brushed_normal, brushed_rough) = brushed_maps();
+        assert_eq!(brushed.len(), 256 * 256 * 4);
+        assert_eq!(brushed_normal.len(), 256 * 256 * 4);
+        assert_eq!(brushed_rough.len(), 256 * 256 * 4);
+        let flame = flame_sprite();
+        assert_eq!(flame.len(), 128 * 128 * 4);
+        assert_eq!(flame, flame_sprite());
+        let center = ((80 * 128 + 64) * 4) as usize;
+        assert!(flame[center + 3] > 40);
+        assert_eq!(flame[3], 0);
+        let smoke = smoke_sprite();
+        assert_eq!(smoke.len(), 128 * 128 * 4);
+        assert!(smoke[((64 * 128 + 64) * 4 + 3) as usize] > 80);
+        assert_eq!(smoke[3], 0);
+        let (chain, levels) = mip_chain_rgba(&flame, 128);
+        assert_eq!(levels, 8);
+        assert!(chain.len() > flame.len());
         assert!(smooth_noise(1.3, 2.4, 1) >= 0.0 && smooth_noise(1.3, 2.4, 1) <= 1.0);
         assert!((animated_pulse(0.0, 0.0) - 0.5).abs() < 0.001);
     }
