@@ -16,6 +16,11 @@ pub fn handle_action(
         UiAction::StartJudging => start_judging(jobs, config, state),
         UiAction::Skip => skip_judging(jobs, state),
         UiAction::CycleScreenshot(delta) => cycle_screenshot(jobs, state, delta),
+        UiAction::StepBy(delta) => step_by(jobs, state, delta),
+        UiAction::ModuleBy(delta) => module_by(jobs, state, delta),
+        UiAction::SelectStep(index) => select_step(jobs, state, index),
+        UiAction::SelectModule(index) => select_module(jobs, state, index),
+        UiAction::LogToTop => log_to_top(state),
         UiAction::ToggleNeedle => toggle_needle(state),
         UiAction::CycleLogSource => cycle_log_source(jobs, state),
         UiAction::OpenJobUrl => {
@@ -261,12 +266,18 @@ pub(super) fn open_inspect(jobs: &Jobs, state: &mut UiState, job: usize) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
-    let screenshot = initial_screenshot(job_data);
+    let (module, step) = initial_selection(job_data);
+    let screenshot =
+        selected_screenshot(job_data, step).unwrap_or_else(|| initial_screenshot(job_data));
     state.overlay = Overlay::Inspect(InspectState {
         job,
         screenshot,
         show_needle: false,
         log_source: 0,
+        module,
+        step,
+        log_scroll: None,
+        log_jump_line: None,
     });
     state.status.clear();
     state.dirty = true;
@@ -339,6 +350,311 @@ pub(super) fn cycle_log_source(jobs: &Jobs, state: &mut UiState) {
     state.dirty = true;
 }
 
+fn step_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
+    let changed = match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let Some(job_data) = jobs.get(inspect.job) else {
+                return;
+            };
+            let len = job_data.timeline.len();
+            if len == 0 {
+                return;
+            }
+            let next = cycle_index(inspect.step.min(len - 1), delta, len);
+            inspect.step = next;
+            if let Some(entry) = job_data.timeline.get(next) {
+                inspect.module = entry.module_index;
+                if let Some(shot) = entry.screenshot_index {
+                    inspect.screenshot = shot;
+                }
+            }
+            true
+        }
+        Overlay::Judge(judge) => {
+            let Some(job_data) = jobs.get(judge.job) else {
+                return;
+            };
+            let len = job_data.timeline.len();
+            if len == 0 {
+                return;
+            }
+            let next = cycle_index(judge.step.min(len - 1), delta, len);
+            judge.step = next;
+            if let Some(entry) = job_data.timeline.get(next) {
+                judge.module = entry.module_index;
+                if let Some(shot) = entry.screenshot_index {
+                    if judge.screenshot != shot {
+                        judge.pending_mark = None;
+                        judge.drag = None;
+                        judge.log_anchor = None;
+                        judge.log_focus = None;
+                    }
+                    judge.screenshot = shot;
+                }
+            }
+            true
+        }
+        Overlay::None => false,
+    };
+    if changed {
+        state.dirty = true;
+    }
+}
+
+fn module_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
+    let changed = match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let Some(job_data) = jobs.get(inspect.job) else {
+                return;
+            };
+            apply_module_step(
+                job_data,
+                delta,
+                true,
+                &mut inspect.module,
+                &mut inspect.step,
+                &mut inspect.screenshot,
+                &mut inspect.log_scroll,
+                &mut inspect.log_jump_line,
+            )
+        }
+        Overlay::Judge(judge) => {
+            let Some(job_data) = jobs.get(judge.job) else {
+                return;
+            };
+            let changed = apply_module_step(
+                job_data,
+                delta,
+                true,
+                &mut judge.module,
+                &mut judge.step,
+                &mut judge.screenshot,
+                &mut judge.log_scroll,
+                &mut judge.log_jump_line,
+            );
+            if changed {
+                judge.drag = None;
+                if matches!(
+                    judge.pending_mark,
+                    Some(EvidenceMark::ScreenshotRegion { .. })
+                ) {
+                    judge.pending_mark = None;
+                }
+            }
+            changed
+        }
+        Overlay::None => false,
+    };
+    if changed {
+        state.dirty = true;
+    }
+}
+
+fn select_module(jobs: &Jobs, state: &mut UiState, index: usize) {
+    let changed = match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let Some(job_data) = jobs.get(inspect.job) else {
+                return;
+            };
+            apply_module_index(
+                job_data,
+                index,
+                &mut inspect.module,
+                &mut inspect.step,
+                &mut inspect.screenshot,
+                &mut inspect.log_scroll,
+                &mut inspect.log_jump_line,
+            )
+        }
+        Overlay::Judge(judge) => {
+            let Some(job_data) = jobs.get(judge.job) else {
+                return;
+            };
+            let changed = apply_module_index(
+                job_data,
+                index,
+                &mut judge.module,
+                &mut judge.step,
+                &mut judge.screenshot,
+                &mut judge.log_scroll,
+                &mut judge.log_jump_line,
+            );
+            if changed {
+                judge.drag = None;
+                if matches!(
+                    judge.pending_mark,
+                    Some(EvidenceMark::ScreenshotRegion { .. })
+                ) {
+                    judge.pending_mark = None;
+                }
+            }
+            changed
+        }
+        Overlay::None => false,
+    };
+    if changed {
+        state.dirty = true;
+    }
+}
+
+fn select_step(jobs: &Jobs, state: &mut UiState, index: usize) {
+    let changed = match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let Some(job_data) = jobs.get(inspect.job) else {
+                return;
+            };
+            apply_step_index(
+                job_data,
+                index,
+                &mut inspect.module,
+                &mut inspect.step,
+                &mut inspect.screenshot,
+                &mut inspect.log_scroll,
+                &mut inspect.log_jump_line,
+            )
+        }
+        Overlay::Judge(judge) => {
+            let Some(job_data) = jobs.get(judge.job) else {
+                return;
+            };
+            let old_shot = judge.screenshot;
+            let changed = apply_step_index(
+                job_data,
+                index,
+                &mut judge.module,
+                &mut judge.step,
+                &mut judge.screenshot,
+                &mut judge.log_scroll,
+                &mut judge.log_jump_line,
+            );
+            if changed {
+                judge.drag = None;
+                if old_shot != judge.screenshot
+                    && matches!(
+                        judge.pending_mark,
+                        Some(EvidenceMark::ScreenshotRegion { .. })
+                    )
+                {
+                    judge.pending_mark = None;
+                }
+            }
+            changed
+        }
+        Overlay::None => false,
+    };
+    if changed {
+        state.dirty = true;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_module_step(
+    job_data: &JobData,
+    delta: i32,
+    cycle: bool,
+    module: &mut usize,
+    step: &mut usize,
+    screenshot: &mut usize,
+    log_scroll: &mut Option<f32>,
+    log_jump_line: &mut Option<u32>,
+) -> bool {
+    let modules = timeline_modules(&job_data.snapshot);
+    if modules.is_empty() {
+        return false;
+    }
+    let current = (*module).min(modules.len() - 1);
+    let next = if cycle {
+        cycle_index(current, delta, modules.len())
+    } else {
+        (current as i32 + delta).clamp(0, modules.len() as i32 - 1) as usize
+    };
+    apply_module_index(
+        job_data,
+        next,
+        module,
+        step,
+        screenshot,
+        log_scroll,
+        log_jump_line,
+    )
+}
+
+fn apply_module_index(
+    job_data: &JobData,
+    index: usize,
+    module: &mut usize,
+    step: &mut usize,
+    screenshot: &mut usize,
+    log_scroll: &mut Option<f32>,
+    log_jump_line: &mut Option<u32>,
+) -> bool {
+    let modules = timeline_modules(&job_data.snapshot);
+    if index >= modules.len() {
+        return false;
+    }
+    *module = index;
+    if let Some((step_index, entry)) = job_data
+        .timeline
+        .iter()
+        .enumerate()
+        .find(|(_, entry)| entry.module_index == index)
+    {
+        *step = step_index;
+        if let Some(shot) = entry.screenshot_index {
+            *screenshot = shot;
+        }
+    }
+    *log_jump_line = modules[index].log_start_line;
+    *log_scroll = None;
+    true
+}
+
+fn apply_step_index(
+    job_data: &JobData,
+    index: usize,
+    module: &mut usize,
+    step: &mut usize,
+    screenshot: &mut usize,
+    log_scroll: &mut Option<f32>,
+    log_jump_line: &mut Option<u32>,
+) -> bool {
+    if index >= job_data.timeline.len() {
+        return false;
+    }
+    if *step == index {
+        return false;
+    }
+    *step = index;
+    if let Some(entry) = job_data.timeline.get(index) {
+        *module = entry.module_index;
+        if let Some(shot) = entry.screenshot_index {
+            *screenshot = shot;
+        }
+        let modules = timeline_modules(&job_data.snapshot);
+        if let Some(target) = modules.get(entry.module_index) {
+            *log_jump_line = target.log_start_line;
+            *log_scroll = None;
+        }
+    }
+    true
+}
+
+fn log_to_top(state: &mut UiState) {
+    match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            inspect.log_jump_line = Some(1);
+            inspect.log_scroll = None;
+            state.dirty = true;
+        }
+        Overlay::Judge(judge) => {
+            judge.log_jump_line = Some(1);
+            judge.log_scroll = None;
+            state.dirty = true;
+        }
+        Overlay::None => {}
+    }
+}
+
 pub(super) fn close_overlay(state: &mut UiState) {
     match &state.overlay {
         Overlay::None => {}
@@ -352,6 +668,10 @@ pub(super) fn close_overlay(state: &mut UiState) {
             let screenshot = judge.screenshot;
             let show_needle = judge.show_needle;
             let log_source = judge.log_source;
+            let module = judge.module;
+            let step = judge.step;
+            let log_scroll = judge.log_scroll;
+            let log_jump_line = judge.log_jump_line;
             let complete = judge.complete.is_some();
             if complete {
                 state.overlay = Overlay::None;
@@ -362,6 +682,10 @@ pub(super) fn close_overlay(state: &mut UiState) {
                     screenshot,
                     show_needle,
                     log_source,
+                    module,
+                    step,
+                    log_scroll,
+                    log_jump_line,
                 });
                 state.status = "Left judging without recording a judgment.".to_string();
             }

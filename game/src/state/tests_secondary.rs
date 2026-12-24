@@ -1,5 +1,6 @@
 use super::test_support::*;
 use super::*;
+use crate::assets::LoadedImage;
 use crate::cli::Args;
 use clap::Parser;
 use ocr_core::{
@@ -141,6 +142,8 @@ fn revealed_progress_persists_and_resumes_rating() {
             screenshot: 0,
             show_needle: false,
             log_source: 0,
+            module: 0,
+            step: 0,
             rating: RatingDraft::default(),
         })
     );
@@ -355,4 +358,188 @@ fn corrupt_judgment_and_comment_sidecar_keep_good_data_and_warn() {
     assert!(fallback.is_none());
     assert_eq!(fs::read_to_string(&sidecar).unwrap(), "{broken");
     assert!(state.status.contains("not overwritten"));
+}
+
+fn jobs_with_timeline() -> Jobs {
+    let mut jobs = sample_jobs();
+    let snapshot = &mut jobs.items[0].snapshot;
+    snapshot.screenshots = vec![
+        "screenshots/shot.png".to_string(),
+        "screenshots/other.png".to_string(),
+    ];
+    snapshot.needle_images = vec!["needles/pass.png".to_string()];
+    snapshot.timeline = vec![
+        ocr_core::TimelineModule {
+            name: "passed_mod".to_string(),
+            category: None,
+            result: "passed".to_string(),
+            steps: vec![
+                ocr_core::StepDetail {
+                    num: Some(1),
+                    result: Some("ok".to_string()),
+                    text: Some("pass output".to_string()),
+                    screenshot: Some("shot.png".to_string()),
+                    screenshot_file: Some("screenshots/shot.png".to_string()),
+                    needle_image_file: Some("needles/pass.png".to_string()),
+                    ..Default::default()
+                },
+                ocr_core::StepDetail {
+                    num: Some(2),
+                    result: Some("ok".to_string()),
+                    text: Some("pass step2".to_string()),
+                    ..Default::default()
+                },
+            ],
+            log_start_line: Some(3),
+            log_end_line: Some(8),
+        },
+        ocr_core::TimelineModule {
+            name: "fail_mod".to_string(),
+            category: None,
+            result: "failed".to_string(),
+            steps: vec![ocr_core::StepDetail {
+                num: Some(5),
+                result: Some("fail".to_string()),
+                text: Some("boom".to_string()),
+                screenshot: Some("other.png".to_string()),
+                screenshot_file: Some("screenshots/other.png".to_string()),
+                ..Default::default()
+            }],
+            log_start_line: Some(20),
+            log_end_line: Some(25),
+        },
+    ];
+    let timeline = crate::model::timeline_steps(snapshot);
+    let steps = crate::model::step_entries(snapshot);
+    let job = &mut jobs.items[0];
+    job.timeline = timeline;
+    job.steps = steps;
+    job.screenshots.push(LoadedImage {
+        file: "screenshots/other.png".to_string(),
+        handle: Handle::default(),
+        size: (100, 100),
+    });
+    job.log_sources = vec![crate::model::LogSource {
+        label: "autoinst-log.txt (full)".to_string(),
+        file: "autoinst-log.txt".to_string(),
+        start_line: Some(1),
+        lines: (1..=30).map(|line| format!("line {line}")).collect(),
+    }];
+    jobs
+}
+
+#[test]
+fn timeline_navigation_log_jump_and_screenshot_mark_location() {
+    let jobs = jobs_with_timeline();
+    let config = demo_config();
+    let tasks = TaskQueue::default();
+    let mut state = state_with_inspect();
+    state.overlay = Overlay::None;
+    handle_action(UiAction::OpenInspect(0), &jobs, &config, &mut state, &tasks);
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.step, 2);
+    assert_eq!(inspect.module, 1);
+    assert_eq!(inspect.screenshot, 1);
+
+    handle_action(UiAction::StepBy(-1), &jobs, &config, &mut state, &tasks);
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.step, 1);
+    assert_eq!(inspect.module, 0);
+    handle_action(UiAction::StepBy(-1), &jobs, &config, &mut state, &tasks);
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.step, 0);
+    assert_eq!(inspect.screenshot, 0);
+
+    handle_action(UiAction::ModuleBy(-1), &jobs, &config, &mut state, &tasks);
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.module, 1);
+    assert_eq!(inspect.step, 2);
+    assert_eq!(inspect.log_jump_line, Some(20));
+
+    handle_action(
+        UiAction::SelectModule(0),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.module, 0);
+    assert_eq!(inspect.step, 0);
+    assert_eq!(inspect.screenshot, 0);
+    assert_eq!(inspect.log_jump_line, Some(3));
+    assert_eq!(inspect.log_scroll, None);
+
+    handle_action(UiAction::LogToTop, &jobs, &config, &mut state, &tasks);
+    let inspect = match &state.overlay {
+        Overlay::Inspect(inspect) => inspect.clone(),
+        _ => panic!("expected inspect"),
+    };
+    assert_eq!(inspect.log_jump_line, Some(1));
+
+    handle_action(UiAction::SelectStep(0), &jobs, &config, &mut state, &tasks);
+    handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+    assert_eq!(judge(&state).step, 0);
+    assert_eq!(judge(&state).module, 0);
+    handle_action(
+        UiAction::AnswerQuestion(true),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::DragStart {
+            pos: (-0.5, -0.5),
+            size: (100.0, 100.0),
+        },
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::DragUpdate {
+            distance: (50.0, 50.0),
+        },
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::DragEnd {
+            size: (100.0, 100.0),
+        },
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    let mark = judge(&state)
+        .session
+        .evidence_mark()
+        .expect("screenshot mark recorded");
+    match mark {
+        EvidenceMark::ScreenshotRegion { module, step, .. } => {
+            assert_eq!(module.as_deref(), Some("passed_mod"));
+            assert_eq!(step, Some(1));
+        }
+        other => panic!("unexpected mark {other:?}"),
+    }
 }

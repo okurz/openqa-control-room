@@ -231,6 +231,10 @@ fn cycle_controls_and_close_behave() {
         screenshot: 0,
         show_needle: false,
         log_source: 0,
+        module: 0,
+        step: 0,
+        log_scroll: None,
+        log_jump_line: None,
     });
     handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
     handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);

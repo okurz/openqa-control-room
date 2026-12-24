@@ -62,6 +62,7 @@ pub fn scroll_panes(
         MouseScrollUnit::Line => -scroll.delta.y * 30.0,
         MouseScrollUnit::Pixel => -scroll.delta.y,
     };
+    let mut log_scroll = None;
     for (pane, computed, mut position) in pane_query {
         if pane.0 != target {
             continue;
@@ -69,6 +70,26 @@ pub fn scroll_panes(
         let content = computed.content_size().y * computed.inverse_scale_factor();
         let viewport = computed.size().y * computed.inverse_scale_factor();
         position.y = crate::model::clamped_scroll(position.y, delta, content, viewport);
+        if pane.0 == PaneKind::Logs {
+            log_scroll = Some(position.y);
+        }
+    }
+    if let Some(y) = log_scroll {
+        match &mut state.overlay {
+            Overlay::Inspect(inspect) => {
+                if inspect.log_scroll != Some(y) {
+                    inspect.log_scroll = Some(y);
+                    state.dirty = true;
+                }
+            }
+            Overlay::Judge(judge) => {
+                if judge.log_scroll != Some(y) {
+                    judge.log_scroll = Some(y);
+                    state.dirty = true;
+                }
+            }
+            Overlay::None => {}
+        }
     }
 }
 
@@ -125,10 +146,19 @@ pub fn handle_action_keys(
                 actions.push(UiAction::CloseOverlay);
             }
             if keys.just_pressed(KeyCode::ArrowLeft) {
-                actions.push(UiAction::CycleScreenshot(-1));
+                actions.push(UiAction::StepBy(-1));
             }
             if keys.just_pressed(KeyCode::ArrowRight) {
-                actions.push(UiAction::CycleScreenshot(1));
+                actions.push(UiAction::StepBy(1));
+            }
+            if keys.just_pressed(KeyCode::BracketLeft) {
+                actions.push(UiAction::ModuleBy(-1));
+            }
+            if keys.just_pressed(KeyCode::BracketRight) {
+                actions.push(UiAction::ModuleBy(1));
+            }
+            if keys.just_pressed(KeyCode::Home) {
+                actions.push(UiAction::LogToTop);
             }
             if keys.just_pressed(KeyCode::KeyN) {
                 actions.push(UiAction::ToggleNeedle);
@@ -177,10 +207,19 @@ pub fn handle_action_keys(
                     actions.push(UiAction::Skip);
                 }
                 if keys.just_pressed(KeyCode::ArrowLeft) {
-                    actions.push(UiAction::CycleScreenshot(-1));
+                    actions.push(UiAction::StepBy(-1));
                 }
                 if keys.just_pressed(KeyCode::ArrowRight) {
-                    actions.push(UiAction::CycleScreenshot(1));
+                    actions.push(UiAction::StepBy(1));
+                }
+                if keys.just_pressed(KeyCode::BracketLeft) {
+                    actions.push(UiAction::ModuleBy(-1));
+                }
+                if keys.just_pressed(KeyCode::BracketRight) {
+                    actions.push(UiAction::ModuleBy(1));
+                }
+                if keys.just_pressed(KeyCode::Home) {
+                    actions.push(UiAction::LogToTop);
                 }
                 if keys.just_pressed(KeyCode::KeyL) {
                     actions.push(UiAction::CycleLogSource);

@@ -4,6 +4,29 @@ pub(super) fn initial_screenshot(job_data: &JobData) -> usize {
     failing_screenshot_index(&job_data.snapshot).unwrap_or(0)
 }
 
+pub(super) fn initial_selection(job_data: &JobData) -> (usize, usize) {
+    let steps = if job_data.timeline.is_empty() {
+        timeline_steps(&job_data.snapshot)
+    } else {
+        job_data.timeline.clone()
+    };
+    let step = first_failed_step_index(&steps);
+    let module = steps.get(step).map(|entry| entry.module_index).unwrap_or(0);
+    (module, step)
+}
+
+pub(super) fn selected_screenshot(job_data: &JobData, step: usize) -> Option<usize> {
+    job_data
+        .timeline
+        .get(step)
+        .and_then(|entry| entry.screenshot_index)
+        .or_else(|| {
+            timeline_steps(&job_data.snapshot)
+                .get(step)
+                .and_then(|entry| entry.screenshot_index)
+        })
+}
+
 pub(super) fn new_session(config: &Config, job_data: &JobData) -> JudgmentSession {
     let snapshot = &job_data.snapshot;
     let test_name = snapshot
@@ -26,6 +49,8 @@ pub(super) fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
     let screenshot = inspect.screenshot;
     let show_needle = inspect.show_needle;
     let log_source = inspect.log_source;
+    let module = inspect.module;
+    let step = inspect.step;
     if state.outcomes.get(job).copied() != Some(MachineOutcome::Fire) {
         state.status = "This job is already judged by you.".to_string();
         state.dirty = true;
@@ -54,13 +79,18 @@ pub(super) fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
         return;
     }
     let session = new_session(config, job_data);
-    state.overlay = Overlay::Judge(JudgeState::new(
+    let mut judge = JudgeState::new(
         job,
         session,
         screenshot,
         show_needle,
         log_source,
-    ));
+        module,
+        step,
+    );
+    judge.log_scroll = inspect.log_scroll;
+    judge.log_jump_line = inspect.log_jump_line;
+    state.overlay = Overlay::Judge(judge);
     state.status.clear();
     state.dirty = true;
 }
@@ -110,12 +140,20 @@ pub(super) fn resume_judging(
             .map_err(|error| error.to_string())?;
     }
     session.reveal().map_err(|error| error.to_string())?;
+    let step_count = job_data
+        .timeline
+        .len()
+        .max(timeline_steps(&job_data.snapshot).len());
+    let step = progress.step.min(step_count.saturating_sub(1));
+    let module = progress.module;
     let mut judge = JudgeState::new(
         job,
         session,
         progress.screenshot,
         progress.show_needle,
         progress.log_source,
+        module,
+        step,
     );
     judge.revealed = Some(job_data.snapshot.llm_comment.clone());
     judge.rating = progress.rating;
@@ -155,12 +193,20 @@ pub(super) fn skip_judging(jobs: &Jobs, state: &mut UiState) {
     let screenshot = judge.screenshot;
     let show_needle = judge.show_needle;
     let log_source = judge.log_source;
+    let module = judge.module;
+    let step = judge.step;
+    let log_scroll = judge.log_scroll;
+    let log_jump_line = judge.log_jump_line;
     let job_id = jobs.get(job).map(|job| job.snapshot.job_id).unwrap_or(0);
     state.overlay = Overlay::Inspect(InspectState {
         job,
         screenshot,
         show_needle,
         log_source,
+        module,
+        step,
+        log_scroll,
+        log_jump_line,
     });
     state.status = format!("Skipped job #{job_id}: no judgment recorded, fire remains.");
     state.dirty = true;
@@ -238,9 +284,23 @@ pub(super) fn confirm_evidence(state: &mut UiState) {
 }
 
 pub(super) fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
-    let (job, screenshot, drag) = match &state.overlay {
+    let (job, screenshot, drag, selected_module, selected_step) = match &state.overlay {
         Overlay::Judge(judge) if judge.complete.is_none() => {
-            (judge.job, judge.screenshot, judge.drag)
+            let selected = jobs
+                .get(judge.job)
+                .and_then(|job_data| job_data.timeline.get(judge.step));
+            (
+                judge.job,
+                judge.screenshot,
+                judge.drag,
+                selected.map(|entry| entry.module_name.clone()),
+                selected.map(|entry| {
+                    entry
+                        .detail
+                        .num
+                        .unwrap_or_else(|| entry.step_index as u64 + 1)
+                }),
+            )
         }
         _ => return,
     };
@@ -269,8 +329,8 @@ pub(super) fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
                 y,
                 width,
                 height,
-                module: None,
-                step: None,
+                module: selected_module.clone(),
+                step: selected_step,
             }
         })
     });

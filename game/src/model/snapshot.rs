@@ -1,4 +1,6 @@
-use ocr_core::{NeedleArea, Snapshot};
+use ocr_core::{NeedleArea, Snapshot, StepDetail, TimelineModule};
+
+use super::text::wrap_text;
 
 pub fn fact_rows(snapshot: &Snapshot) -> Vec<(String, String)> {
     let mut rows = vec![
@@ -92,37 +94,125 @@ pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
             });
         }
     }
-    if let Some(text) = snapshot.serial_log_excerpt.as_deref()
-        && !text.trim().is_empty()
-    {
-        let base_file = snapshot
-            .serial_log_file
-            .clone()
-            .unwrap_or_else(|| "serial-log.txt".to_string());
-        let start = snapshot.serial_log_start_line;
-        let file = if start.is_some() {
-            base_file.clone()
-        } else {
-            format!("excerpt:{base_file}")
-        };
-        let label = match start {
-            Some(start) => format!("{base_file} (from line {start})"),
-            None => format!("{base_file} (excerpt-relative)"),
-        };
-        sources.push(LogSource {
-            label,
-            file,
-            start_line: start,
-            lines: text.lines().map(ToString::to_string).collect(),
-        });
+    if let Some(source) = serial_log_source(snapshot) {
+        sources.push(source);
     }
     sources
 }
 
-pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
-    let mut entries: Vec<(String, bool)> = Vec::new();
-    for module in &snapshot.failing_modules {
-        for detail in &module.details {
+pub fn serial_log_source(snapshot: &Snapshot) -> Option<LogSource> {
+    let text = snapshot.serial_log_excerpt.as_deref()?;
+    if text.trim().is_empty() {
+        return None;
+    }
+    let base_file = snapshot
+        .serial_log_file
+        .clone()
+        .unwrap_or_else(|| "serial-log.txt".to_string());
+    let start = snapshot.serial_log_start_line;
+    let file = if start.is_some() {
+        base_file.clone()
+    } else {
+        format!("excerpt:{base_file}")
+    };
+    let label = match start {
+        Some(start) => format!("{base_file} (from line {start})"),
+        None => format!("{base_file} (excerpt-relative)"),
+    };
+    Some(LogSource {
+        label,
+        file,
+        start_line: start,
+        lines: text.lines().map(ToString::to_string).collect(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineStep {
+    pub module_index: usize,
+    pub step_index: usize,
+    pub module_name: String,
+    pub detail: StepDetail,
+    pub screenshot_index: Option<usize>,
+    pub needle_index: Option<usize>,
+}
+
+pub fn timeline_modules(snapshot: &Snapshot) -> Vec<TimelineModule> {
+    if !snapshot.timeline.is_empty() {
+        return snapshot.timeline.clone();
+    }
+    snapshot
+        .failing_modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| {
+            let log_end_line = module.autoinst_log_start_line.map(|start| {
+                let lines = module
+                    .autoinst_log_excerpt
+                    .as_deref()
+                    .map(|text| text.lines().count() as u32)
+                    .unwrap_or(1)
+                    .saturating_sub(1);
+                start.saturating_add(lines)
+            });
+            TimelineModule {
+                name: module.name.clone(),
+                category: module.category.clone(),
+                result: module.result.clone(),
+                steps: module.details.clone(),
+                log_start_line: module.autoinst_log_start_line,
+                log_end_line: if index == 0 { log_end_line } else { None },
+            }
+        })
+        .collect()
+}
+
+pub fn timeline_steps(snapshot: &Snapshot) -> Vec<TimelineStep> {
+    let mut steps = Vec::new();
+    for (module_index, module) in timeline_modules(snapshot).iter().enumerate() {
+        for (step_index, detail) in module.steps.iter().enumerate() {
+            let screenshot_index = detail
+                .screenshot_file
+                .as_deref()
+                .and_then(|file| snapshot.screenshots.iter().position(|item| item == file));
+            let needle_index = detail
+                .needle_image_file
+                .as_deref()
+                .and_then(|file| snapshot.needle_images.iter().position(|item| item == file));
+            steps.push(TimelineStep {
+                module_index,
+                step_index,
+                module_name: module.name.clone(),
+                detail: detail.clone(),
+                screenshot_index,
+                needle_index,
+            });
+        }
+    }
+    steps
+}
+
+pub fn is_failing_step_result(result: &str) -> bool {
+    matches!(result, "fail" | "failed" | "softfail" | "softfailed")
+}
+
+pub fn first_failed_step_index(steps: &[TimelineStep]) -> usize {
+    steps
+        .iter()
+        .position(|step| {
+            step.detail
+                .result
+                .as_deref()
+                .is_some_and(is_failing_step_result)
+        })
+        .unwrap_or(0)
+}
+
+pub fn step_entries(snapshot: &Snapshot) -> Vec<String> {
+    timeline_steps(snapshot)
+        .into_iter()
+        .map(|step| {
+            let detail = &step.detail;
             let result = detail.result.as_deref().unwrap_or("");
             let text = detail
                 .text_data
@@ -131,42 +221,94 @@ pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
                 .or(detail.text.as_deref())
                 .unwrap_or("")
                 .trim();
-            let is_failure = matches!(result, "fail" | "softfail");
-            if text.is_empty() && !is_failure {
-                continue;
-            }
             let title = detail
                 .display_title
                 .as_deref()
                 .or(detail.title.as_deref())
-                .unwrap_or(module.name.as_str());
+                .unwrap_or(step.module_name.as_str());
             let number = detail
                 .num
                 .map(|num| num.to_string())
                 .unwrap_or_else(|| "?".to_string());
-            let mut block = format!("#{number} [{result}] {title}");
+            let mut block = format!("{}: #{number} [{result}] {title}", step.module_name);
             if !text.is_empty() {
                 block.push('\n');
                 block.push_str(text);
             }
-            entries.push((block, is_failure));
+            block
+        })
+        .collect()
+}
+
+pub fn log_line_heights(
+    lines: &[String],
+    wrap_chars: usize,
+    line_height: f32,
+    gap: f32,
+) -> Vec<f32> {
+    lines
+        .iter()
+        .map(|line| {
+            let rows = wrap_text(line, wrap_chars).len().max(1);
+            rows as f32 * line_height + gap
+        })
+        .collect()
+}
+
+pub fn visible_log_lines(
+    heights: &[f32],
+    scroll: f32,
+    viewport: f32,
+    buffer: usize,
+) -> (usize, usize) {
+    if heights.is_empty() {
+        return (0, 0);
+    }
+    let scroll = scroll.max(0.0);
+    let mut start = heights.len() - 1;
+    let mut y = 0.0;
+    for (index, height) in heights.iter().enumerate() {
+        if y + height > scroll {
+            start = index;
+            break;
         }
+        y += height;
     }
-    if let Some(first_failure) = entries.iter().position(|(_, failed)| *failed) {
-        entries.drain(..first_failure);
-    } else if entries.len() > limit {
-        entries.drain(..entries.len() - limit);
+    let mut end = start;
+    while end < heights.len() && y < scroll + viewport.max(1.0) {
+        y += heights[end];
+        end += 1;
     }
-    entries.truncate(limit);
-    entries.into_iter().map(|(block, _)| block).collect()
+    let end = end.max(start + 1).min(heights.len());
+    (
+        start.saturating_sub(buffer),
+        (end + buffer).min(heights.len()),
+    )
+}
+
+pub fn log_scroll_for_line(heights: &[f32], line_index: usize) -> f32 {
+    heights
+        .iter()
+        .take(line_index.min(heights.len()))
+        .sum::<f32>()
 }
 
 pub fn failing_screenshot_index(snapshot: &Snapshot) -> Option<usize> {
     if snapshot.screenshots.is_empty() {
         return None;
     }
-    for module in &snapshot.failing_modules {
-        for detail in module.details.iter().rev() {
+    for module in timeline_modules(snapshot).iter() {
+        for detail in module.steps.iter().rev() {
+            if detail.result.as_deref().is_some_and(is_failing_step_result)
+                && let Some(file) = detail.screenshot_file.as_deref()
+                && let Some(index) = snapshot.screenshots.iter().position(|item| item == file)
+            {
+                return Some(index);
+            }
+        }
+    }
+    for module in timeline_modules(snapshot).iter() {
+        for detail in module.steps.iter().rev() {
             if let Some(file) = detail.screenshot_file.as_deref()
                 && let Some(index) = snapshot.screenshots.iter().position(|item| item == file)
             {
@@ -201,6 +343,13 @@ pub fn areas_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Vec<Needl
     let Some(shot) = snapshot.screenshots.get(shot_index) else {
         return Vec::new();
     };
+    for module in timeline_modules(snapshot).iter() {
+        for detail in &module.steps {
+            if detail.screenshot_file.as_deref() == Some(shot.as_str()) {
+                return detail.area.clone();
+            }
+        }
+    }
     for module in &snapshot.failing_modules {
         for detail in &module.details {
             if detail.screenshot_file.as_deref() == Some(shot.as_str()) {
@@ -271,6 +420,15 @@ pub fn needle_area_rect(
 
 pub fn needle_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Option<usize> {
     if let Some(shot) = snapshot.screenshots.get(shot_index) {
+        for module in timeline_modules(snapshot).iter() {
+            for detail in &module.steps {
+                if detail.screenshot_file.as_deref() != Some(shot.as_str()) {
+                    continue;
+                }
+                let file = detail.needle_image_file.as_deref()?;
+                return snapshot.needle_images.iter().position(|item| item == file);
+            }
+        }
         for module in &snapshot.failing_modules {
             for detail in &module.details {
                 if detail.screenshot_file.as_deref() != Some(shot.as_str()) {

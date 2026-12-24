@@ -148,11 +148,10 @@ pub fn log_evidence_mark(file: &str, anchor: u32, focus: u32) -> EvidenceMark {
 }
 
 pub fn find_failure_line(lines: &[String]) -> Option<usize> {
-    const STRONG: [&str; 6] = [
+    const STRONG: [&str; 5] = [
         "test died",
         "post fail hook died",
         "job tainted",
-        "check_asserted_screen",
         "no candidate needle",
         "died:",
     ];

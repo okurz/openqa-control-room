@@ -13,6 +13,10 @@ pub struct JobProgress {
     pub show_needle: bool,
     pub log_source: usize,
     #[serde(default)]
+    pub module: usize,
+    #[serde(default)]
+    pub step: usize,
+    #[serde(default)]
     pub rating: RatingDraft,
 }
 
@@ -78,6 +82,8 @@ impl JobProgress {
             screenshot: judge.screenshot,
             show_needle: judge.show_needle,
             log_source: judge.log_source,
+            module: judge.module,
+            step: judge.step,
             rating: judge.rating.clone(),
         })
     }

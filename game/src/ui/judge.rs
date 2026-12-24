@@ -113,6 +113,7 @@ pub(super) fn build_judge(
                     judge.show_needle,
                     drag_enabled,
                     sizing,
+                    judge.step,
                 );
 
                 body.spawn((
@@ -135,6 +136,7 @@ pub(super) fn build_judge(
                         build_llm_panel(right, assets, judge);
                         build_rating_panel(right, assets, judge);
                     } else {
+                        build_timeline_panel(right, assets, job, judge.module);
                         build_phase_card(right, assets, judge);
                         let clickable = matches!(judge.session.phase(), Phase::MarkEvidence);
                         build_judge_log_panel(right, assets, job, judge, clickable);
@@ -404,7 +406,16 @@ pub(super) fn build_judge_log_panel(
         (Some(anchor), Some(focus)) => Some((anchor.min(focus), anchor.max(focus))),
         _ => None,
     };
-    build_log_panel_view(parent, assets, job, judge.log_source, range, clickable);
+    build_log_panel_view(
+        parent,
+        assets,
+        job,
+        judge.log_source,
+        range,
+        clickable,
+        judge.log_scroll,
+        judge.log_jump_line,
+    );
 }
 
 pub(super) fn build_llm_panel(

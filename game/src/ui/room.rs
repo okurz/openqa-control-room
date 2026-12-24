@@ -254,6 +254,7 @@ pub(super) fn build_inspect(
                     inspect.show_needle,
                     false,
                     sizing,
+                    inspect.step,
                 );
                 body.spawn((
                     Node {
@@ -267,8 +268,9 @@ pub(super) fn build_inspect(
                     Pickable::IGNORE,
                 ))
                 .with_children(|right| {
+                    build_timeline_panel(right, assets, job, inspect.module);
                     build_log_panel(right, assets, job, inspect);
-                    build_steps_panel(right, assets, job);
+                    build_steps_panel(right, assets, job, inspect.step);
                 });
             });
 

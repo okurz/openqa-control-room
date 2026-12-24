@@ -12,7 +12,7 @@ pub(super) fn spawn_log_line(
     let mut entity = scroll.spawn((
         Node {
             width: percent(100),
-            height: px(rows as f32 * LOG_LINE_HEIGHT),
+            height: px(rows as f32 * LOG_LINE_HEIGHT + LOG_LINE_GAP),
             flex_shrink: 0.0,
             ..default()
         },
@@ -56,9 +56,19 @@ pub(super) fn build_log_panel(
     job: &JobData,
     inspect: &InspectState,
 ) {
-    build_log_panel_view(parent, assets, job, inspect.log_source, None, false);
+    build_log_panel_view(
+        parent,
+        assets,
+        job,
+        inspect.log_source,
+        None,
+        false,
+        inspect.log_scroll,
+        inspect.log_jump_line,
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_log_panel_view(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
@@ -66,27 +76,48 @@ pub(super) fn build_log_panel_view(
     log_source: usize,
     selection: Option<(u32, u32)>,
     clickable: bool,
+    log_scroll: Option<f32>,
+    log_jump_line: Option<u32>,
 ) {
     let source = job.log_sources.get(log_source);
     let title = source
         .map(|source| source.label.clone())
         .unwrap_or_else(|| "No log excerpt".to_string());
     let marker = source.and_then(|source| find_failure_line(&source.lines));
-    let initial_scroll = match source {
-        Some(source) => marker
-            .map(|target| {
-                log_scroll_offset(
-                    &source.lines,
-                    target,
-                    LOG_WRAP_CHARS,
-                    LOG_LINE_HEIGHT,
-                    LOG_LINE_GAP,
-                    0.0,
-                )
+    let heights = source
+        .map(|source| {
+            log_line_heights(&source.lines, LOG_WRAP_CHARS, LOG_LINE_HEIGHT, LOG_LINE_GAP)
+        })
+        .unwrap_or_default();
+    let initial_scroll = if let Some(scroll) = log_scroll {
+        scroll
+    } else if let Some(line) = log_jump_line {
+        log_scroll_for_line(&heights, line.saturating_sub(1) as usize)
+    } else {
+        source
+            .and_then(|source| {
+                marker.map(|target| {
+                    log_scroll_offset(
+                        &source.lines,
+                        target,
+                        LOG_WRAP_CHARS,
+                        LOG_LINE_HEIGHT,
+                        LOG_LINE_GAP,
+                        0.0,
+                    )
+                })
             })
-            .unwrap_or(0.0),
-        None => 0.0,
+            .unwrap_or(0.0)
     };
+    let (visible_start, visible_end) = visible_log_lines(
+        &heights,
+        initial_scroll,
+        LOG_VIEWPORT_HEIGHT,
+        LOG_VISIBLE_BUFFER,
+    );
+    let total_height: f32 = heights.iter().sum();
+    let top_spacer = log_scroll_for_line(&heights, visible_start);
+    let bottom_spacer = (total_height - log_scroll_for_line(&heights, visible_end)).max(0.0);
     parent
         .spawn((
             panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
@@ -123,13 +154,26 @@ pub(super) fn build_log_panel_view(
                         13.5,
                         TEXT_ACCENT,
                     );
-                    spawn_button(
-                        header,
-                        assets,
-                        "Next log [L]",
-                        UiAction::CycleLogSource,
-                        false,
-                    );
+                    header
+                        .spawn((
+                            Node {
+                                flex_direction: FlexDirection::Row,
+                                column_gap: px(6),
+                                align_items: AlignItems::Center,
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|buttons| {
+                            spawn_button(buttons, assets, "Top [Home]", UiAction::LogToTop, false);
+                            spawn_button(
+                                buttons,
+                                assets,
+                                "Next log [L]",
+                                UiAction::CycleLogSource,
+                                false,
+                            );
+                        });
                 });
             panel
                 .spawn((
@@ -141,14 +185,27 @@ pub(super) fn build_log_panel_view(
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(LOG_LINE_GAP),
                         ..default()
                     },
                     ScrollPosition(Vec2::new(0.0, initial_scroll)),
                 ))
                 .with_children(|scroll| {
                     if let Some(source) = source {
-                        for (index, line) in source.lines.iter().enumerate() {
+                        if top_spacer > 0.0 {
+                            scroll.spawn((
+                                Node {
+                                    width: percent(100),
+                                    height: px(top_spacer),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ));
+                        }
+                        for index in visible_start..visible_end {
+                            let Some(line) = source.lines.get(index) else {
+                                continue;
+                            };
                             let line_number = (index + 1) as u32;
                             let selected = clickable
                                 && selection.is_some_and(|(start, end)| {
@@ -186,8 +243,73 @@ pub(super) fn build_log_panel_view(
                                 if clickable { Some(line_number) } else { None },
                             );
                         }
+                        if bottom_spacer > 0.0 {
+                            scroll.spawn((
+                                Node {
+                                    width: percent(100),
+                                    height: px(bottom_spacer),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ));
+                        }
                     } else {
                         spawn_label(scroll, assets, "No log excerpt available", 14.0, TEXT_DIM);
+                    }
+                });
+        });
+}
+
+pub(super) fn build_timeline_panel(
+    parent: &mut ChildSpawnerCommands,
+    assets: &UiAssets,
+    job: &JobData,
+    current_module: usize,
+) {
+    let modules = timeline_modules(&job.snapshot);
+    if modules.is_empty() {
+        return;
+    }
+    parent
+        .spawn((
+            panel_node(Val::Auto, 0.0, FlexDirection::Column),
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(PANEL_BORDER),
+        ))
+        .with_children(|panel| {
+            spawn_label(
+                panel,
+                assets,
+                format!(
+                    "TIMELINE  module {} of {}",
+                    (current_module + 1).min(modules.len()),
+                    modules.len()
+                ),
+                13.5,
+                TEXT_ACCENT,
+            );
+            panel
+                .spawn((
+                    Node {
+                        width: percent(100),
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        column_gap: px(6),
+                        row_gap: px(4),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|row| {
+                    for (index, module) in modules.iter().enumerate() {
+                        spawn_button(
+                            row,
+                            assets,
+                            format!("{} [{}]", module.name, module.result),
+                            UiAction::SelectModule(index),
+                            index == current_module,
+                        );
                     }
                 });
         });
@@ -197,6 +319,7 @@ pub(super) fn build_steps_panel(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
     job: &JobData,
+    selected_step: usize,
 ) {
     parent
         .spawn((
@@ -208,10 +331,7 @@ pub(super) fn build_steps_panel(
             spawn_label(
                 panel,
                 assets,
-                format!(
-                    "STEP OUTPUT ({} entries, from first failure)",
-                    job.steps.len()
-                ),
+                format!("STEP OUTPUT ({} steps, from start)", job.steps.len()),
                 13.5,
                 TEXT_ACCENT,
             );
@@ -238,18 +358,18 @@ pub(super) fn build_steps_panel(
                         let wrapped = wrap_text(entry, STEP_WRAP_CHARS);
                         let rows = wrapped.len().max(1);
                         let text = wrapped.join("\n");
-                        let first_failure = index == 0 && entry.contains("[fail]");
+                        let selected = index == selected_step;
                         spawn_log_line(
                             scroll,
                             assets,
                             text,
                             rows,
-                            if first_failure {
-                                MARKER_BG
+                            if selected { MARKER_BG } else { Color::NONE },
+                            if selected {
+                                Color::srgb(0.96, 0.99, 1.0)
                             } else {
-                                Color::NONE
+                                Color::srgb(0.82, 0.88, 0.95)
                             },
-                            Color::srgb(0.82, 0.88, 0.95),
                             None,
                         );
                     }

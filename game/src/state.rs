@@ -14,9 +14,10 @@ use crate::assets::{JobData, Jobs};
 use crate::cli::{Config, ViewKind};
 use crate::model::{
     CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
-    cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index, flip_gate, job_url,
-    letterbox_rect_f32, log_evidence_mark, outcome_from_judgment, pop_note_char,
-    post_host_configured, push_note_char, score_for_player,
+    cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index,
+    first_failed_step_index, flip_gate, job_url, letterbox_rect_f32, log_evidence_mark,
+    outcome_from_judgment, pop_note_char, post_host_configured, push_note_char, score_for_player,
+    timeline_modules, timeline_steps,
 };
 use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
@@ -35,6 +36,10 @@ pub struct InspectState {
     pub screenshot: usize,
     pub show_needle: bool,
     pub log_source: usize,
+    pub module: usize,
+    pub step: usize,
+    pub log_scroll: Option<f32>,
+    pub log_jump_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -62,6 +67,10 @@ pub struct JudgeState {
     pub screenshot: usize,
     pub show_needle: bool,
     pub log_source: usize,
+    pub module: usize,
+    pub step: usize,
+    pub log_scroll: Option<f32>,
+    pub log_jump_line: Option<u32>,
     pub log_anchor: Option<u32>,
     pub log_focus: Option<u32>,
     pub pending_mark: Option<EvidenceMark>,
@@ -79,6 +88,8 @@ impl JudgeState {
         screenshot: usize,
         show_needle: bool,
         log_source: usize,
+        module: usize,
+        step: usize,
     ) -> Self {
         Self {
             job,
@@ -86,6 +97,10 @@ impl JudgeState {
             screenshot,
             show_needle,
             log_source,
+            module,
+            step,
+            log_scroll: None,
+            log_jump_line: None,
             log_anchor: None,
             log_focus: None,
             pending_mark: None,
@@ -114,6 +129,11 @@ pub enum UiAction {
     StartJudging,
     Skip,
     CycleScreenshot(i32),
+    StepBy(i32),
+    ModuleBy(i32),
+    SelectStep(usize),
+    SelectModule(usize),
+    LogToTop,
     ToggleNeedle,
     CycleLogSource,
     OpenJobUrl,
@@ -262,7 +282,9 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
-    let screenshot = initial_screenshot(job_data);
+    let (module, step) = initial_selection(job_data);
+    let screenshot =
+        selected_screenshot(job_data, step).unwrap_or_else(|| initial_screenshot(job_data));
     let show_needle = config.view == ViewKind::Needle;
     match config.view {
         ViewKind::Room => {}
@@ -272,17 +294,28 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
                 screenshot,
                 show_needle,
                 log_source: 0,
+                module,
+                step,
+                log_scroll: None,
+                log_jump_line: None,
             });
         }
         ViewKind::Question => {
             let session = new_session(config, job_data);
-            state.overlay =
-                Overlay::Judge(JudgeState::new(job, session, screenshot, show_needle, 0));
+            state.overlay = Overlay::Judge(JudgeState::new(
+                job,
+                session,
+                screenshot,
+                show_needle,
+                0,
+                module,
+                step,
+            ));
         }
         ViewKind::Marked => {
             let mut session = new_session(config, job_data);
             let _ = session.answer(true);
-            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0);
+            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0, module, step);
             judge.drag = Some(DragState {
                 start: (-0.35, -0.25),
                 distance: (60.0, 40.0),
@@ -311,7 +344,7 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
             });
             let _ = session.choose_severity(Severity::NonCritical);
             let revealed = session.reveal().ok().cloned();
-            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0);
+            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0, module, step);
             judge.revealed = revealed;
             if config.view == ViewKind::Complete {
                 let agrees = judge.session.cause_matches_llm() == Some(true);

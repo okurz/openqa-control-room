@@ -58,6 +58,7 @@ pub(super) fn sample_jobs() -> Jobs {
         handle: Handle::default(),
         size: (100, 100),
     };
+    let timeline = crate::model::timeline_steps(&snapshot);
     Jobs {
         items: vec![JobData {
             snapshot,
@@ -70,6 +71,7 @@ pub(super) fn sample_jobs() -> Jobs {
                 lines: vec!["line one".to_string(), "line two".to_string()],
             }],
             steps: vec!["#1 [fail] boom".to_string()],
+            timeline,
         }],
     }
 }
@@ -91,6 +93,10 @@ pub(super) fn state_with_inspect() -> UiState {
             screenshot: 0,
             show_needle: false,
             log_source: 0,
+            module: 0,
+            step: 0,
+            log_scroll: None,
+            log_jump_line: None,
         }),
         ..UiState::default()
     }

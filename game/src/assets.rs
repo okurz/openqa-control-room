@@ -6,9 +6,9 @@ use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
 use ocr_core::{Snapshot, is_llm_comment, load_snapshots_lenient};
 
-use crate::model::{LogSource, log_sources, step_entries};
-
-const STEP_LIMIT: usize = 60;
+use crate::model::{
+    LogSource, TimelineStep, log_sources, serial_log_source, step_entries, timeline_steps,
+};
 
 #[derive(Clone)]
 pub struct LoadedImage {
@@ -23,6 +23,7 @@ pub struct JobData {
     pub needles: Vec<LoadedImage>,
     pub log_sources: Vec<LogSource>,
     pub steps: Vec<String>,
+    pub timeline: Vec<TimelineStep>,
 }
 
 #[derive(Resource, Default)]
@@ -174,15 +175,38 @@ pub fn load_jobs(
             &placeholder,
             placeholder_size,
         );
+        let loaded_log_sources = load_log_sources(data_dir, &snapshot);
+        let timeline = timeline_steps(&snapshot);
+        let steps = step_entries(&snapshot);
         jobs.push(JobData {
-            log_sources: log_sources(&snapshot),
-            steps: step_entries(&snapshot, STEP_LIMIT),
+            log_sources: loaded_log_sources,
+            steps,
+            timeline,
             snapshot,
             screenshots,
             needles,
         });
     }
     Ok((jobs, warnings))
+}
+
+fn load_log_sources(data_dir: &Path, snapshot: &Snapshot) -> Vec<LogSource> {
+    if let Some(relative) = snapshot.autoinst_log_path.as_deref() {
+        let path = data_dir.join(snapshot.job_id.to_string()).join(relative);
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            let mut sources = vec![LogSource {
+                label: format!("{relative} (full)"),
+                file: relative.to_string(),
+                start_line: Some(1),
+                lines: text.lines().map(ToString::to_string).collect(),
+            }];
+            if let Some(serial) = serial_log_source(snapshot) {
+                sources.push(serial);
+            }
+            return sources;
+        }
+    }
+    log_sources(snapshot)
 }
 
 pub fn fallback_image(images: &mut Assets<Image>) -> Handle<Image> {
@@ -245,5 +269,67 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("2/snapshot.json"));
         assert!(load_jobs(&dir.path().join("missing"), &mut images).is_err());
+    }
+
+    #[test]
+    fn load_jobs_prefers_full_autoinst_log_and_falls_back_to_excerpts() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("3")).expect("dir");
+        let mut full = snapshot(3);
+        full.autoinst_log_path = Some("autoinst-log.txt".to_string());
+        full.serial_log_excerpt = Some("serial line".to_string());
+        full.serial_log_file = Some("serial0.txt".to_string());
+        full.serial_log_start_line = Some(1);
+        fs::write(
+            dir.path().join("3/snapshot.json"),
+            serde_json::to_string(&full).expect("json"),
+        )
+        .expect("write");
+        fs::write(
+            dir.path().join("3/autoinst-log.txt"),
+            "line one\nline two\n",
+        )
+        .expect("write log");
+        let mut images = Assets::<Image>::default();
+        let (jobs, warnings) = load_jobs(dir.path(), &mut images).expect("load");
+        assert!(warnings.is_empty());
+        assert_eq!(jobs[0].log_sources.len(), 2);
+        assert_eq!(jobs[0].log_sources[0].file, "autoinst-log.txt");
+        assert_eq!(jobs[0].log_sources[0].start_line, Some(1));
+        assert!(jobs[0].log_sources[0].label.contains("(full)"));
+        assert_eq!(
+            jobs[0].log_sources[0].lines,
+            vec!["line one".to_string(), "line two".to_string()]
+        );
+        assert_eq!(jobs[0].log_sources[1].file, "serial0.txt");
+
+        let mut old = snapshot(4);
+        old.failing_modules = vec![ocr_core::FailingModule {
+            name: "mod".to_string(),
+            category: None,
+            result: "failed".to_string(),
+            details: vec![],
+            autoinst_log_excerpt: Some("excerpt line".to_string()),
+            autoinst_log_file: Some("autoinst-log.txt".to_string()),
+            autoinst_log_start_line: Some(10),
+        }];
+        old.autoinst_log_path = Some("missing-log.txt".to_string());
+        fs::create_dir_all(dir.path().join("4")).expect("dir");
+        fs::write(
+            dir.path().join("4/snapshot.json"),
+            serde_json::to_string(&old).expect("json"),
+        )
+        .expect("write");
+        let (jobs, _) = load_jobs(dir.path(), &mut images).expect("load");
+        let old_job = jobs
+            .iter()
+            .find(|job| job.snapshot.job_id == 4)
+            .expect("old job");
+        assert_eq!(old_job.log_sources[0].file, "autoinst-log.txt");
+        assert_eq!(old_job.log_sources[0].start_line, Some(10));
+        assert_eq!(
+            old_job.log_sources[0].lines,
+            vec!["excerpt line".to_string()]
+        );
     }
 }

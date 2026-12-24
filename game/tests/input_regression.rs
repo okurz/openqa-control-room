@@ -45,6 +45,7 @@ fn sample_jobs() -> Jobs {
         autoinst_log_path: None,
         timeline: Vec::new(),
     };
+    let timeline = ocr_game::model::timeline_steps(&snapshot);
     Jobs {
         items: vec![JobData {
             snapshot,
@@ -61,6 +62,7 @@ fn sample_jobs() -> Jobs {
                 lines: vec!["Test died: needle".to_string()],
             }],
             steps: vec!["#1 [fail] boom".to_string()],
+            timeline,
         }],
     }
 }
@@ -117,6 +119,95 @@ fn held_e_keeps_inspect_open_after_opening_it() {
 }
 
 #[test]
+fn timeline_keys_move_steps_modules_and_log_top() {
+    let mut jobs = sample_jobs();
+    let snapshot = &mut jobs.items[0].snapshot;
+    snapshot.timeline = vec![
+        ocr_core::TimelineModule {
+            name: "passed".to_string(),
+            category: None,
+            result: "passed".to_string(),
+            steps: vec![ocr_core::StepDetail {
+                num: Some(1),
+                result: Some("ok".to_string()),
+                ..Default::default()
+            }],
+            log_start_line: Some(2),
+            log_end_line: Some(4),
+        },
+        ocr_core::TimelineModule {
+            name: "failed".to_string(),
+            category: None,
+            result: "failed".to_string(),
+            steps: vec![ocr_core::StepDetail {
+                num: Some(2),
+                result: Some("fail".to_string()),
+                ..Default::default()
+            }],
+            log_start_line: Some(8),
+            log_end_line: Some(9),
+        },
+    ];
+    let timeline = ocr_game::model::timeline_steps(snapshot);
+    let steps = ocr_game::model::step_entries(snapshot);
+    let job = &mut jobs.items[0];
+    job.timeline = timeline;
+    job.steps = steps;
+    job.log_sources = vec![LogSource {
+        label: "autoinst-log.txt (full)".to_string(),
+        file: "autoinst-log.txt".to_string(),
+        start_line: Some(1),
+        lines: (1..=20).map(|line| format!("line {line}")).collect(),
+    }];
+    let state = UiState {
+        outcomes: vec![MachineOutcome::Fire],
+        cases_left: 1,
+        overlay: Overlay::Inspect(ocr_game::state::InspectState {
+            job: 0,
+            screenshot: 0,
+            show_needle: false,
+            log_source: 0,
+            module: 0,
+            step: 0,
+            log_scroll: None,
+            log_jump_line: None,
+        }),
+        ..UiState::default()
+    };
+    let mut app = app_with(jobs, state);
+    tap(&mut app, KeyCode::ArrowRight);
+    let state = app.world().resource::<UiState>();
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        panic!("expected inspect");
+    };
+    assert_eq!(inspect.step, 1);
+    assert_eq!(inspect.module, 1);
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .press(KeyCode::BracketLeft);
+    app.update();
+    app.world_mut()
+        .resource_mut::<ButtonInput<KeyCode>>()
+        .clear();
+    let state = app.world().resource::<UiState>();
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        panic!("expected inspect");
+    };
+    assert_eq!(inspect.module, 0);
+    assert_eq!(inspect.step, 0);
+    assert_eq!(inspect.log_jump_line, Some(2));
+    tap(&mut app, KeyCode::Home);
+    let state = app.world().resource::<UiState>();
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        panic!("expected inspect");
+    };
+    assert_eq!(inspect.log_jump_line, Some(1));
+}
+
+#[test]
 fn held_answer_key_answers_exactly_one_question() {
     let jobs = sample_jobs();
     let state = UiState {
@@ -127,6 +218,10 @@ fn held_answer_key_answers_exactly_one_question() {
             screenshot: 0,
             show_needle: false,
             log_source: 0,
+            module: 0,
+            step: 0,
+            log_scroll: None,
+            log_jump_line: None,
         }),
         ..UiState::default()
     };
@@ -157,6 +252,10 @@ fn held_yes_key_answers_yes_once_and_stops() {
             screenshot: 0,
             show_needle: false,
             log_source: 0,
+            module: 0,
+            step: 0,
+            log_scroll: None,
+            log_jump_line: None,
         }),
         ..UiState::default()
     };

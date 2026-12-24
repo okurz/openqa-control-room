@@ -1,5 +1,6 @@
 use super::*;
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_evidence_left(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
@@ -8,6 +9,7 @@ pub(super) fn build_evidence_left(
     show_needle: bool,
     drag_enabled: bool,
     sizing: EvidenceSizing,
+    step: usize,
 ) {
     parent
         .spawn((
@@ -30,6 +32,7 @@ pub(super) fn build_evidence_left(
                 show_needle,
                 drag_enabled,
                 sizing,
+                step,
             );
             left.spawn((
                 Node {
@@ -49,6 +52,7 @@ pub(super) fn build_evidence_left(
         });
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_screenshot_panel(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
@@ -57,6 +61,7 @@ pub(super) fn build_screenshot_panel(
     show_needle: bool,
     drag_enabled: bool,
     sizing: EvidenceSizing,
+    step: usize,
 ) {
     let total = job.screenshots.len();
     let current = screenshot_index.min(total.saturating_sub(1));
@@ -293,34 +298,19 @@ pub(super) fn build_screenshot_panel(
                             Node {
                                 width: percent(100),
                                 flex_direction: FlexDirection::Row,
+                                flex_wrap: FlexWrap::Wrap,
                                 align_items: AlignItems::Center,
                                 column_gap: px(8),
+                                row_gap: px(4),
                                 ..default()
                             },
                             Pickable::IGNORE,
                         ))
                         .with_children(|row| {
-                            spawn_button(
-                                row,
-                                assets,
-                                "< Prev [←]",
-                                UiAction::CycleScreenshot(-1),
-                                false,
-                            );
-                            spawn_label(
-                                row,
-                                assets,
-                                format!("{} / {}", if total == 0 { 0 } else { current + 1 }, total),
-                                13.0,
-                                TEXT_DIM,
-                            );
-                            spawn_button(
-                                row,
-                                assets,
-                                "Next [→]",
-                                UiAction::CycleScreenshot(1),
-                                false,
-                            );
+                            spawn_button(row, assets, "Prev step [←]", UiAction::StepBy(-1), false);
+                            spawn_button(row, assets, "Next step [→]", UiAction::StepBy(1), false);
+                            spawn_button(row, assets, "Prev mod [[", UiAction::ModuleBy(-1), false);
+                            spawn_button(row, assets, "Next mod ]]", UiAction::ModuleBy(1), false);
                             spawn_button(
                                 row,
                                 assets,
@@ -350,6 +340,32 @@ pub(super) fn build_screenshot_panel(
                             })
                             .unwrap_or_else(|| "no screenshot".to_string())
                     };
+                    let entry = job.timeline.get(step);
+                    let step_caption = entry
+                        .map(|entry| {
+                            format!(
+                                "Step {} of {} · module {} {}{}  screenshot {} / {}",
+                                step + 1,
+                                job.timeline.len(),
+                                entry.module_index + 1,
+                                entry.module_name,
+                                entry
+                                    .detail
+                                    .num
+                                    .map(|num| format!(" #{num}"))
+                                    .unwrap_or_default(),
+                                if total == 0 { 0 } else { current + 1 },
+                                total
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            format!(
+                                "screenshot {} / {}",
+                                if total == 0 { 0 } else { current + 1 },
+                                total
+                            )
+                        });
+                    spawn_label(controls, assets, step_caption, 12.0, TEXT_ACCENT);
                     spawn_label(controls, assets, caption, 12.0, TEXT_DIM);
                 });
         });

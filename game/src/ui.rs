@@ -13,9 +13,10 @@ use crate::assets::{JobData, Jobs};
 use crate::cli::Config;
 use crate::model::{
     EvidenceSizing, MachineOutcome, NeedleAreaKind, areas_for_screenshot, cause_choices,
-    drag_fraction_rect, evidence_sizing, fact_rows, find_failure_line, fit_size, log_scroll_offset,
-    missing_reason_choices, needle_area_kind, needle_area_rect, needle_for_screenshot,
-    prompt_for_outcome, reveal_text, severity_choices, wrap_text,
+    drag_fraction_rect, evidence_sizing, fact_rows, find_failure_line, fit_size, log_line_heights,
+    log_scroll_for_line, log_scroll_offset, missing_reason_choices, needle_area_kind,
+    needle_area_rect, needle_for_screenshot, prompt_for_outcome, reveal_text, severity_choices,
+    timeline_modules, visible_log_lines, wrap_text,
 };
 use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
 use crate::tasks::{TaskQueue, ensure_post_available};
@@ -56,6 +57,8 @@ const LOG_WRAP_CHARS: usize = 68;
 const STEP_WRAP_CHARS: usize = 68;
 const LOG_LINE_HEIGHT: f32 = 15.0;
 const LOG_LINE_GAP: f32 = 1.0;
+const LOG_VIEWPORT_HEIGHT: f32 = 720.0;
+const LOG_VISIBLE_BUFFER: usize = 30;
 
 pub fn setup_ui_assets(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
     let font = fonts.add(Font::from_bytes(

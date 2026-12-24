@@ -50,12 +50,13 @@ fn log_sources_pick_module_then_serial() {
 }
 
 #[test]
-fn step_entries_format_failures_and_respect_limit() {
+fn step_entries_list_all_steps_and_prefer_text_data() {
     let snapshot = sample_snapshot();
-    let entries = step_entries(&snapshot, 10);
-    assert_eq!(entries.len(), 1);
+    let entries = step_entries(&snapshot);
+    assert_eq!(entries.len(), 2);
     assert!(entries[0].contains("#2 [fail] boot"));
     assert!(entries[0].contains("boom"));
+    assert!(entries[1].contains("#1 [ok]"));
     let mut with_more = sample_snapshot();
     if let Some(module) = with_more.failing_modules.first_mut() {
         for index in 0..5 {
@@ -67,7 +68,9 @@ fn step_entries_format_failures_and_respect_limit() {
             });
         }
     }
-    assert_eq!(step_entries(&with_more, 2).len(), 2);
+    let entries = step_entries(&with_more);
+    assert_eq!(entries.len(), 7);
+    assert!(entries.iter().any(|entry| entry.contains("extra 4")));
     let mut preferred = sample_snapshot();
     if let Some(detail) = preferred
         .failing_modules
@@ -76,7 +79,7 @@ fn step_entries_format_failures_and_respect_limit() {
     {
         detail.text_data = Some("full output".to_string());
     }
-    let entries = step_entries(&preferred, 10);
+    let entries = step_entries(&preferred);
     assert!(entries[0].contains("full output"));
     assert!(!entries[0].contains("boom"));
 }
@@ -131,6 +134,12 @@ fn failure_line_prefers_strong_markers() {
     assert_eq!(find_failure_line(&weak), Some(1));
     let clean = vec!["all good".to_string()];
     assert_eq!(find_failure_line(&clean), None);
+    let early_warning = vec![
+        "warn check_asserted_screen".to_string(),
+        "[info] still running".to_string(),
+        "::: Test died: needle mismatch".to_string(),
+    ];
+    assert_eq!(find_failure_line(&early_warning), Some(2));
 }
 
 #[test]
@@ -213,7 +222,7 @@ fn reveal_text_falls_back_to_raw_without_summary() {
 }
 
 #[test]
-fn step_entries_start_at_first_failed_step() {
+fn first_failed_step_index_selects_failure_and_entries_include_earlier() {
     let mut snapshot = sample_snapshot();
     if let Some(module) = snapshot.failing_modules.first_mut() {
         module.details.insert(
@@ -233,14 +242,11 @@ fn step_entries_start_at_first_failed_step() {
             ..Default::default()
         });
     }
-    let entries = step_entries(&snapshot, 10);
-    assert!(entries[0].contains("[fail]"));
+    let entries = step_entries(&snapshot);
+    assert!(entries[0].contains("early ok output"));
     assert!(entries.iter().any(|entry| entry.contains("late ok output")));
-    assert!(
-        !entries
-            .iter()
-            .any(|entry| entry.contains("early ok output"))
-    );
+    let steps = timeline_steps(&snapshot);
+    assert_eq!(first_failed_step_index(&steps), 1);
 }
 
 #[test]
@@ -376,4 +382,73 @@ fn needle_follows_owning_step_per_screenshot() {
     assert_eq!(needle_for_screenshot(&snapshot, 0), None);
     assert_eq!(needle_for_screenshot(&snapshot, 1), Some(1));
     assert_eq!(needle_for_screenshot(&snapshot, 9), Some(1));
+}
+
+#[test]
+fn timeline_navigation_helpers_cover_passed_modules_and_log_window() {
+    let mut snapshot = sample_snapshot();
+    snapshot.screenshots = vec![
+        "screenshots/pass.png".to_string(),
+        "screenshots/fail.png".to_string(),
+    ];
+    snapshot.needle_images = vec!["needles/pass.png".to_string()];
+    snapshot.timeline = vec![
+        ocr_core::TimelineModule {
+            name: "passed_module".to_string(),
+            category: Some("test".to_string()),
+            result: "passed".to_string(),
+            steps: vec![ocr_core::StepDetail {
+                num: Some(1),
+                result: Some("ok".to_string()),
+                screenshot_file: Some("screenshots/pass.png".to_string()),
+                needle_image_file: Some("needles/pass.png".to_string()),
+                area: vec![NeedleArea {
+                    kind: None,
+                    x: Some(10.0),
+                    y: Some(20.0),
+                    w: Some(30.0),
+                    h: Some(40.0),
+                    similarity: None,
+                    result: None,
+                }],
+                ..Default::default()
+            }],
+            log_start_line: Some(4),
+            log_end_line: Some(8),
+        },
+        ocr_core::TimelineModule {
+            name: "failing_module".to_string(),
+            category: None,
+            result: "failed".to_string(),
+            steps: vec![ocr_core::StepDetail {
+                num: Some(2),
+                result: Some("fail".to_string()),
+                screenshot_file: Some("screenshots/fail.png".to_string()),
+                ..Default::default()
+            }],
+            log_start_line: Some(20),
+            log_end_line: Some(30),
+        },
+    ];
+    let modules = timeline_modules(&snapshot);
+    assert_eq!(modules.len(), 2);
+    let steps = timeline_steps(&snapshot);
+    assert_eq!(steps.len(), 2);
+    assert_eq!(steps[0].module_name, "passed_module");
+    assert_eq!(steps[0].screenshot_index, Some(0));
+    assert_eq!(steps[0].needle_index, Some(0));
+    assert_eq!(steps[1].module_index, 1);
+    assert_eq!(first_failed_step_index(&steps), 1);
+    assert_eq!(areas_for_screenshot(&snapshot, 0).len(), 1);
+    assert_eq!(needle_for_screenshot(&snapshot, 0), Some(0));
+    let entries = step_entries(&snapshot);
+    assert_eq!(entries.len(), 2);
+    assert!(entries[0].contains("passed_module: #1 [ok]"));
+    assert!(entries[1].contains("failing_module: #2 [fail]"));
+    let heights = vec![10.0; 100];
+    assert_eq!(log_scroll_for_line(&heights, 50), 500.0);
+    let (start, end) = visible_log_lines(&heights, 500.0, 100.0, 1);
+    assert_eq!(start, 49);
+    assert_eq!(end, 61);
+    assert_eq!(visible_log_lines(&[], 0.0, 100.0, 1), (0, 0));
 }
