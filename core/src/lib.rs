@@ -22,9 +22,9 @@ pub use judgment::{
     load_judgments, score,
 };
 pub use snapshot::{
-    FailingModule, FetchOptions, FetchSummary, LogTails, NeedleArea, NeedleCandidate, Snapshot,
-    StepDetail, compute_novelty, fetch_snapshots, load_snapshot, load_snapshots, sanitize_filename,
-    tail_excerpt,
+    FailingModule, FetchOptions, FetchSummary, NeedleArea, NeedleCandidate, Snapshot, StepDetail,
+    compute_novelty, failure_excerpt, failure_excerpt_any, fetch_snapshots, load_snapshot,
+    load_snapshots, sanitize_filename, strip_ansi, tail_excerpt,
 };
 pub use taxonomy::{
     Cause, DEFINITIONS_VERSION, Evidence, MissingReason, Novelty, ProductDefect, QUESTIONS,

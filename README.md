@@ -38,8 +38,9 @@ data/
 
 `snapshot.json` holds job id, name, test, result, group, selected settings, fetch time,
 novelty (`new`/`recurring`/`unknown`), the parsed LLM comment, failing modules with
-their step details and relative screenshot/needle paths, and tail excerpts of
-`autoinst-log.txt` and the serial log.
+their step details and relative screenshot/needle paths, a bounded ANSI-stripped
+`autoinst-log.txt` excerpt around each module's failure (tail fallback), and a
+bounded serial log excerpt.
 
 ## Core API (`ocr-core`)
 
@@ -54,5 +55,6 @@ their step details and relative screenshot/needle paths, and tail excerpts of
 - `client`: `OpenQaClient` read endpoints, API credentials from
   `~/.config/openqa/client.conf`, HMAC-SHA1 request signing, `create_comment`,
   `update_comment`, `upsert_comment`.
-- `snapshot`: `fetch_snapshots`, `load_snapshot`, `load_snapshots`, `Snapshot`.
+- `snapshot`: `fetch_snapshots`, `load_snapshot`, `load_snapshots`, `Snapshot`,
+  `strip_ansi`, `failure_excerpt`, `failure_excerpt_any`.
 - `export`: `AuditedDataset`, `export_agreed_judgments`, `Conflict`, `ExportResult`.

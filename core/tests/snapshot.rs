@@ -164,16 +164,14 @@ fn fetches_real_shape_fixture_into_snapshot_directory() {
             .join("6414862/needles/agama-encryption-tab-20260224.png")
             .is_file()
     );
-    assert!(
-        snapshot
-            .log_tails
-            .autoinst_log_tail
-            .as_deref()
-            .unwrap()
-            .contains("Isotovideo exit status")
-    );
+    let excerpt = snapshot.failing_modules[0]
+        .autoinst_log_excerpt
+        .as_deref()
+        .unwrap();
+    assert!(excerpt.contains("Isotovideo exit status"));
+    assert!(!excerpt.contains('\u{1b}'));
     assert_eq!(
-        snapshot.log_tails.serial_log_tail.as_deref(),
+        snapshot.serial_log_excerpt.as_deref(),
         Some("serial line 1\nserial line 2")
     );
     fs::write(dir.path().join("stray.txt"), "x").unwrap();
@@ -397,8 +395,13 @@ fn saves_needle_from_direct_needle_field_and_ignores_missing_needle_image() {
             .is_none()
     );
     assert_eq!(snapshot.novelty, Novelty::Unknown);
-    assert_eq!(snapshot.log_tails.autoinst_log_tail, None);
-    assert_eq!(snapshot.log_tails.serial_log_tail, None);
+    assert!(
+        snapshot
+            .failing_modules
+            .iter()
+            .all(|module| module.autoinst_log_excerpt.is_none())
+    );
+    assert_eq!(snapshot.serial_log_excerpt, None);
     assert!(snapshot.test.is_none());
     assert!(snapshot.group.is_none());
     assert!(server.requests.lock().unwrap().len() > 5);
@@ -492,4 +495,124 @@ fn propagates_screenshot_download_errors() {
     let dir = tempfile::tempdir().unwrap();
     let result = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1));
     assert!(result.is_err());
+}
+
+#[test]
+fn strips_ansi_escape_sequences() {
+    assert_eq!(strip_ansi("\u{1b}[33mred\u{1b}[0m plain"), "red plain");
+    assert_eq!(strip_ansi("a\u{1b}]0;title\u{7}b"), "ab");
+    assert_eq!(strip_ansi("a\u{1b}]0;title\u{1b}\\b"), "ab");
+    assert_eq!(strip_ansi("a\u{1b}Xb"), "ab");
+    assert_eq!(strip_ansi("a\u{1b}"), "a");
+}
+
+#[test]
+fn extracts_failure_excerpts_for_each_marker_and_module() {
+    let log = "context before\n[step:jeos,diskusage,1] setup\n\x1b[33m::: Test died: needle mismatch\x1b[0m\nstack trace\nafter\n";
+    let excerpt = failure_excerpt(log, "diskusage").unwrap();
+    assert!(excerpt.contains("Test died: needle mismatch"));
+    assert!(excerpt.contains("setup"));
+    assert!(excerpt.contains("after"));
+    assert!(!excerpt.contains('\u{1b}'));
+    assert_eq!(failure_excerpt(log, "other"), None);
+    assert!(failure_excerpt_any(log).unwrap().contains("Test died"));
+
+    for marker in [
+        "[step:t,mod,1] # Result: fail",
+        "[step:t,mod,1] called basetest::run_post_fail",
+        "[step:t,mod,1] post_fail_hook",
+        "[step:t,mod,1] >>> testapi::_check_backend_response: match=foo timed out after 60",
+        "Test died: tests/t/mod.pm line 1",
+        "Test died: mod::run",
+        "Test died: x,mod,y",
+    ] {
+        assert!(
+            failure_excerpt(marker, "mod").is_some(),
+            "marker not detected: {marker}"
+        );
+    }
+    assert_eq!(failure_excerpt("plain log", "mod"), None);
+    assert_eq!(failure_excerpt("[step:t,,1] Test died", "mod"), None);
+    let long = format!(
+        "{}\n[step:t,mod,1] Test died\n{}\n{}",
+        "a".repeat(400),
+        "b".repeat(400),
+        "c".repeat(400)
+    );
+    let excerpt = failure_excerpt(&long, "mod").unwrap();
+    assert!(excerpt.lines().all(|line| line.chars().count() <= 300));
+    assert!(excerpt.chars().count() <= 8000);
+}
+
+#[test]
+fn snapshots_fetch_failure_excerpts_and_strip_step_text_ansi() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":8,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/8/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/8/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 8, "name": "j", "result": "failed", "settings": {"BUILD": "1"},
+                "logs": ["autoinst-log.txt", "serial0.txt"],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "text_data": "\u{1b}[31mbad\u{1b}[0m", "screenshot": "s.png"}
+                    ]},
+                    {"name": "other", "result": "failed", "details": []}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/8/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/8/images/s.png" => (200, vec![1], "image/png"),
+        "/tests/8/file/autoinst-log.txt" => (
+            200,
+            b"[step:t,m,1] setup\n\x1b[33m::: Test died: needle mismatch\x1b[0m\nafter\ntail-only\n"
+                .to_vec(),
+            "text/plain",
+        ),
+        "/tests/8/file/serial0.txt" => (
+            200,
+            b"serial setup\n\x1b[31m# Result: fail\x1b[0m\nserial after\n".to_vec(),
+            "text/plain",
+        ),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    let snapshot = load_snapshot(&dir.path().join("8/snapshot.json")).unwrap();
+    let first = &snapshot.failing_modules[0];
+    let excerpt = first.autoinst_log_excerpt.as_deref().unwrap();
+    assert!(excerpt.contains("Test died: needle mismatch"));
+    assert!(excerpt.contains("setup"));
+    assert!(excerpt.contains("after"));
+    assert!(!excerpt.contains('\u{1b}'));
+    assert_eq!(first.details[0].text_data.as_deref(), Some("bad"));
+    let fallback = snapshot.failing_modules[1]
+        .autoinst_log_excerpt
+        .as_deref()
+        .unwrap();
+    assert!(fallback.contains("tail-only"));
+    let serial = snapshot.serial_log_excerpt.as_deref().unwrap();
+    assert!(serial.contains("# Result: fail"));
+    assert!(serial.contains("serial after"));
+    assert!(!serial.contains('\u{1b}'));
 }

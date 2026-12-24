@@ -28,6 +28,10 @@ const SETTINGS_OF_INTEREST: &[&str] = &[
 
 const LOG_TAIL_LINES: usize = 40;
 const LOG_TAIL_CHARS: usize = 8000;
+const LOG_EXCERPT_BEFORE: usize = 15;
+const LOG_EXCERPT_AFTER: usize = 10;
+const LOG_EXCERPT_MAX_LINE_CHARS: usize = 300;
+const LOG_EXCERPT_MAX_CHARS: usize = 8000;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -44,7 +48,7 @@ pub struct Snapshot {
     pub failing_modules: Vec<FailingModule>,
     pub screenshots: Vec<String>,
     pub needle_images: Vec<String>,
-    pub log_tails: LogTails,
+    pub serial_log_excerpt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -53,6 +57,8 @@ pub struct FailingModule {
     pub category: Option<String>,
     pub result: String,
     pub details: Vec<StepDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoinst_log_excerpt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -107,12 +113,6 @@ pub struct NeedleCandidate {
     pub name: Option<String>,
     #[serde(default)]
     pub json: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub struct LogTails {
-    pub autoinst_log_tail: Option<String>,
-    pub serial_log_tail: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -260,17 +260,38 @@ fn build_snapshot(
         failing_modules: Vec::new(),
         screenshots: Vec::new(),
         needle_images: Vec::new(),
-        log_tails: LogTails::default(),
+        serial_log_excerpt: None,
     };
+    let autoinst_log = if raw.logs.iter().any(|name| name == "autoinst-log.txt") {
+        Some(strip_ansi(
+            &client.fetch_log_file(job_id, "autoinst-log.txt")?,
+        ))
+    } else {
+        None
+    };
+    let autoinst_lines: Vec<&str> = autoinst_log
+        .as_deref()
+        .map(|log| log.lines().collect())
+        .unwrap_or_default();
     let distri = raw.settings.get("DISTRI").cloned();
     for module in raw.testresults.into_iter().filter(is_failing_module) {
         let module_result = module.result.unwrap_or_default();
+        let mut details = module.details;
+        for detail in &mut details {
+            detail.text_data = detail.text_data.as_deref().map(strip_ansi);
+        }
         let mut failing = FailingModule {
             name: module.name,
             category: module.category,
             result: module_result,
-            details: module.details,
+            details,
+            autoinst_log_excerpt: None,
         };
+        if let Some(log) = autoinst_log.as_deref() {
+            let excerpt = failure_excerpt_from_lines(&autoinst_lines, Some(&failing.name))
+                .unwrap_or_else(|| tail_excerpt(log));
+            failing.autoinst_log_excerpt = Some(excerpt);
+        }
         save_failing_step_images(
             client,
             job_id,
@@ -281,13 +302,11 @@ fn build_snapshot(
         )?;
         snapshot.failing_modules.push(failing);
     }
-    if raw.logs.iter().any(|name| name == "autoinst-log.txt") {
-        let text = client.fetch_log_file(job_id, "autoinst-log.txt")?;
-        snapshot.log_tails.autoinst_log_tail = Some(tail_excerpt(&text));
-    }
     if let Some(serial) = raw.logs.iter().find(|name| name.starts_with("serial")) {
-        let text = client.fetch_log_file(job_id, serial)?;
-        snapshot.log_tails.serial_log_tail = Some(tail_excerpt(&text));
+        let log = strip_ansi(&client.fetch_log_file(job_id, serial)?);
+        let lines: Vec<&str> = log.lines().collect();
+        snapshot.serial_log_excerpt =
+            Some(failure_excerpt_from_lines(&lines, None).unwrap_or_else(|| tail_excerpt(&log)));
     }
     let serialized = format!("{}\n", serde_json::to_string_pretty(&snapshot)?);
     fs::write(job_dir.join("snapshot.json"), serialized)?;
@@ -376,6 +395,140 @@ fn save_failing_step_images(
     Ok(())
 }
 
+fn step_module(line: &str) -> Option<&str> {
+    let start = line.find("[step:")? + "[step:".len();
+    let end = start + line[start..].find(']')?;
+    let mut parts = line[start..end].split(',');
+    let _category = parts.next()?;
+    let module = parts.next()?;
+    if module.is_empty() {
+        None
+    } else {
+        Some(module)
+    }
+}
+
+fn is_failure_marker(line: &str) -> bool {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("test died") {
+        return true;
+    }
+    if lower.contains("result: fail") {
+        return true;
+    }
+    if lower.contains("called basetest::run_post_fail") {
+        return true;
+    }
+    if lower.contains("post_fail_hook") {
+        return true;
+    }
+    lower.contains("_check_backend_response: match=") && lower.contains("timed out")
+}
+
+fn mentions_module(line: &str, module: &str) -> bool {
+    if line.contains(&format!("/{module}.pm")) {
+        return true;
+    }
+    if line.contains(&format!("{module}::")) {
+        return true;
+    }
+    line.contains(&format!(",{module},"))
+}
+
+fn bound_excerpt(text: String, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count > max_chars {
+        text.chars().skip(count - max_chars).collect()
+    } else {
+        text
+    }
+}
+
+fn render_excerpt(lines: &[&str], marker_index: usize) -> String {
+    let start = marker_index.saturating_sub(LOG_EXCERPT_BEFORE);
+    let end = (marker_index + 1 + LOG_EXCERPT_AFTER).min(lines.len());
+    let excerpt = lines[start..end]
+        .iter()
+        .map(|line| {
+            line.chars()
+                .take(LOG_EXCERPT_MAX_LINE_CHARS)
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    bound_excerpt(excerpt, LOG_EXCERPT_MAX_CHARS)
+}
+
+fn failure_excerpt_from_lines(lines: &[&str], module: Option<&str>) -> Option<String> {
+    let mut current_module: Option<&str> = None;
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(found) = step_module(line) {
+            current_module = Some(found);
+        }
+        if !is_failure_marker(line) {
+            continue;
+        }
+        let matches = match module {
+            None => true,
+            Some(name) => current_module == Some(name) || mentions_module(line, name),
+        };
+        if matches {
+            return Some(render_excerpt(lines, index));
+        }
+    }
+    None
+}
+
+pub fn strip_ansi(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        if character != '\u{1b}' {
+            output.push(character);
+            continue;
+        }
+        match chars.peek().copied() {
+            Some('[') => {
+                chars.next();
+                for next in chars.by_ref() {
+                    if ('@'..='~').contains(&next) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                chars.next();
+                while let Some(next) = chars.next() {
+                    if next == '\u{7}' {
+                        break;
+                    }
+                    if next == '\u{1b}' && chars.peek() == Some(&'\\') {
+                        chars.next();
+                        break;
+                    }
+                }
+            }
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    output
+}
+
+pub fn failure_excerpt(log: &str, module: &str) -> Option<String> {
+    let cleaned = strip_ansi(log);
+    let lines: Vec<&str> = cleaned.lines().collect();
+    failure_excerpt_from_lines(&lines, Some(module))
+}
+
+pub fn failure_excerpt_any(log: &str) -> Option<String> {
+    let cleaned = strip_ansi(log);
+    let lines: Vec<&str> = cleaned.lines().collect();
+    failure_excerpt_from_lines(&lines, None)
+}
+
 pub fn compute_novelty(
     job_id: u64,
     current_build: Option<&str>,
@@ -422,14 +575,7 @@ pub fn sanitize_filename(name: &str) -> String {
 pub fn tail_excerpt(content: &str) -> String {
     let lines: Vec<&str> = content.lines().collect();
     let start = lines.len().saturating_sub(LOG_TAIL_LINES);
-    let tail = lines[start..].join("\n");
-    if tail.chars().count() > LOG_TAIL_CHARS {
-        tail.chars()
-            .skip(tail.chars().count() - LOG_TAIL_CHARS)
-            .collect()
-    } else {
-        tail
-    }
+    bound_excerpt(lines[start..].join("\n"), LOG_TAIL_CHARS)
 }
 
 fn current_timestamp() -> String {
