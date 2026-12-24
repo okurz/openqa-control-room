@@ -99,9 +99,11 @@ cargo run -p ocr-cli -- export --judgments ./data/judgments.jsonl \
     --audited audited.json --maintainer NAME --output rows.jsonl
 ```
 
-Agreed means two distinct players with the same final cause, or a judgment by
-`--maintainer NAME`. Audited entries keep their ticket-audited label; differing
-game judgments are listed on stderr as conflicts.
+Agreed means two distinct players with the same blind cause and evidence, or a
+judgment by `--maintainer NAME`. Export uses the blind cause. If agreeing
+players differ in severity, severity is exported as `unknown`; differing
+reason ratings omit `reason_rating`. Audited entries keep their ticket-audited
+label; differing game judgments are listed on stderr as conflicts.
 
 ## Data layout
 
