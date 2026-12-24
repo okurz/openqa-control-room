@@ -1,3 +1,4 @@
+use bevy::audio::SpatialListener;
 use bevy::core_pipeline::tonemapping::Tonemapping;
 use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::post_process::bloom::Bloom;
@@ -470,6 +471,7 @@ pub fn setup_world(
 
     commands.spawn((
         FirstPersonCamera,
+        SpatialListener::default(),
         Camera3d::default(),
         Camera {
             clear_color: ClearColorConfig::Custom(Color::srgb(0.012, 0.018, 0.03)),

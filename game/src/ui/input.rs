@@ -133,6 +133,21 @@ pub fn handle_action_keys(
         return;
     }
     let mut actions: Vec<UiAction> = Vec::new();
+    if keys.just_pressed(KeyCode::KeyM) {
+        actions.push(UiAction::ToggleMute);
+    }
+    if keys.just_pressed(KeyCode::Comma) {
+        actions.push(UiAction::AdjustMusic(-0.1));
+    }
+    if keys.just_pressed(KeyCode::Period) {
+        actions.push(UiAction::AdjustMusic(0.1));
+    }
+    if keys.just_pressed(KeyCode::Minus) {
+        actions.push(UiAction::AdjustEffects(-0.1));
+    }
+    if keys.just_pressed(KeyCode::Equal) {
+        actions.push(UiAction::AdjustEffects(0.1));
+    }
     match &state.overlay {
         Overlay::None => {
             if keys.just_pressed(KeyCode::KeyE)

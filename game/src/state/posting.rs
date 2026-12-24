@@ -154,10 +154,19 @@ pub(super) fn submit_rating(config: &Config, state: &mut UiState) {
         state.status = format!("Could not save judgment: {error}");
     }
     if let Some(slot) = state.outcomes.get_mut(job) {
-        let was_fire = *slot == MachineOutcome::Fire;
-        *slot = outcome_from_judgment(&judgment);
-        if was_fire {
+        let previous = *slot;
+        let next = outcome_from_judgment(&judgment);
+        *slot = next;
+        if previous == MachineOutcome::Fire {
             state.cases_left = state.cases_left.saturating_sub(1);
+        }
+        if previous != next {
+            match next {
+                MachineOutcome::Alarm => state.pending_sounds.push(SoundEffect::Alarm),
+                MachineOutcome::Safe => state.pending_sounds.push(SoundEffect::FireOut),
+                MachineOutcome::Smoke => state.pending_sounds.push(SoundEffect::Smoke),
+                MachineOutcome::Fire => {}
+            }
         }
     }
     state.progress.remove(&config.player, judgment.job_id);

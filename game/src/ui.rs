@@ -7,7 +7,7 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::LineBreak;
 use bevy::window::PrimaryWindow;
-use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating};
+use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating, SoundEffect};
 
 use crate::assets::{JobData, Jobs};
 use crate::cli::Config;
@@ -138,6 +138,7 @@ pub fn spawn_button(
                 if click.button != PointerButton::Primary {
                     return;
                 }
+                state.pending_sounds.push(SoundEffect::Button);
                 handle_action(action.clone(), &jobs, &config, &mut state, &tasks);
             },
         )
@@ -186,6 +187,7 @@ pub fn spawn_chip(
                 if click.button != PointerButton::Primary {
                     return;
                 }
+                state.pending_sounds.push(SoundEffect::Button);
                 handle_action(action.clone(), &jobs, &config, &mut state, &tasks);
             },
         )

@@ -370,6 +370,7 @@ pub(super) fn confirm_evidence(state: &mut UiState) {
                 judge.log_focus = None;
                 judge.drag = None;
                 judge.error = None;
+                state.pending_sounds.push(SoundEffect::EvidenceMark);
             }
             Err(error) => judge.error = Some(error.to_string()),
         }
@@ -440,6 +441,7 @@ pub(super) fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
                 judge.log_anchor = None;
                 judge.log_focus = None;
                 judge.error = None;
+                state.pending_sounds.push(SoundEffect::EvidenceMark);
             }
             Some(Err(error)) => judge.error = Some(error.to_string()),
             None => {

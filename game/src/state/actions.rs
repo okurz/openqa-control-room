@@ -23,6 +23,27 @@ pub fn handle_action(
         UiAction::LogToTop => log_to_top(state),
         UiAction::ToggleNeedle => toggle_needle(state),
         UiAction::CycleLogSource => cycle_log_source(jobs, state),
+        UiAction::ToggleMute => {
+            state.audio_settings.toggle_mute();
+            if persist_audio_settings(config, state) {
+                state.status = if state.audio_settings.muted {
+                    "Audio muted".to_string()
+                } else {
+                    "Audio unmuted".to_string()
+                };
+            }
+            state.dirty = true;
+        }
+        UiAction::AdjustMusic(delta) => {
+            state.audio_settings.adjust_music(delta);
+            persist_audio_settings(config, state);
+            state.dirty = true;
+        }
+        UiAction::AdjustEffects(delta) => {
+            state.audio_settings.adjust_effects(delta);
+            persist_audio_settings(config, state);
+            state.dirty = true;
+        }
         UiAction::OpenJobUrl => {
             let job = match &state.overlay {
                 Overlay::Inspect(inspect) => Some(inspect.job),
@@ -112,13 +133,18 @@ pub fn handle_action(
             }
         }
         UiAction::Reveal => {
+            let mut revealed = false;
             if with_judge(state, |judge| match judge.session.reveal() {
                 Ok(llm) => {
                     judge.revealed = Some(llm.clone());
                     judge.error = None;
+                    revealed = true;
                 }
                 Err(error) => judge.error = Some(error.to_string()),
             }) {
+                if revealed {
+                    state.pending_sounds.push(SoundEffect::Reveal);
+                }
                 let progress = match &state.overlay {
                     Overlay::Judge(judge) => jobs.get(judge.job).and_then(|job_data| {
                         JobProgress::from_judge(job_data.snapshot.job_id, &config.player, judge)
@@ -279,6 +305,7 @@ pub(super) fn open_inspect(jobs: &Jobs, state: &mut UiState, job: usize) {
         log_scroll: None,
         log_jump_line: None,
     });
+    state.pending_sounds.push(SoundEffect::InspectOpen);
     state.status.clear();
     state.dirty = true;
 }
@@ -661,11 +688,27 @@ fn log_to_top(state: &mut UiState) {
     }
 }
 
+fn persist_audio_settings(config: &Config, state: &mut UiState) -> bool {
+    if !config.persist {
+        return true;
+    }
+    if !state.audio_settings_writable {
+        state.status = "Audio settings file unreadable; not overwritten".to_string();
+        return false;
+    }
+    if let Err(error) = state.audio_settings.save(&state.audio_settings_path) {
+        state.status = format!("Could not save audio settings: {error}");
+        return false;
+    }
+    true
+}
+
 pub(super) fn close_overlay(state: &mut UiState) {
     match &state.overlay {
         Overlay::None => {}
         Overlay::Inspect(_) => {
             state.overlay = Overlay::None;
+            state.pending_sounds.push(SoundEffect::InspectClose);
             state.status.clear();
             state.dirty = true;
         }
@@ -679,6 +722,7 @@ pub(super) fn close_overlay(state: &mut UiState) {
             let log_scroll = judge.log_scroll;
             let log_jump_line = judge.log_jump_line;
             let complete = judge.complete.is_some();
+            state.pending_sounds.push(SoundEffect::InspectClose);
             if complete {
                 state.overlay = Overlay::None;
                 state.status.clear();

@@ -3,6 +3,7 @@ use super::*;
 use crate::assets::LoadedImage;
 use crate::cli::Args;
 use clap::Parser;
+use ocr_core::{AudioSettings, SoundEffect, audio_settings_path};
 use ocr_core::{
     Cause, CauseRating, Evidence, EvidenceMark, MissingReason, Phase, ReasonRating, Severity,
 };
@@ -596,4 +597,65 @@ fn screenshot_view_uses_module_and_step_options() {
     assert_eq!(inspect.screenshot, 0);
     assert!(inspect.show_needle);
     assert_eq!(inspect.log_jump_line, Some(3));
+}
+
+#[test]
+fn audio_settings_load_persist_and_warn_without_overwrite() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let audio_path = audio_settings_path(&path);
+    let saved = AudioSettings {
+        music_volume: 0.4,
+        effects_volume: 0.6,
+        muted: true,
+    };
+    saved.save(&audio_path).expect("save");
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert!(state.audio_settings.muted);
+    assert_eq!(state.audio_settings.music_volume, 0.4);
+    handle_action(UiAction::ToggleMute, &jobs, &config, &mut state, &tasks);
+    assert!(!state.audio_settings.muted);
+    assert!(!AudioSettings::load(&audio_path).expect("load").muted);
+    handle_action(
+        UiAction::AdjustMusic(0.2),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::AdjustEffects(-0.2),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    let stored = AudioSettings::load(&audio_path).expect("load");
+    assert!((stored.music_volume - 0.6).abs() < 0.001);
+    assert!((stored.effects_volume - 0.4).abs() < 0.001);
+    state.pending_sounds.clear();
+    state.overlay = Overlay::None;
+    handle_action(UiAction::OpenInspect(0), &jobs, &config, &mut state, &tasks);
+    assert_eq!(state.pending_sounds, vec![SoundEffect::InspectOpen]);
+
+    fs::write(&audio_path, "{broken").expect("write corrupt");
+    let mut broken = UiState::default();
+    initialize_state(&config, &jobs, &mut broken);
+    assert!(!broken.audio_settings_writable);
+    assert!(broken.status.contains("could not read audio settings"));
+    handle_action(UiAction::ToggleMute, &jobs, &config, &mut broken, &tasks);
+    assert_eq!(fs::read_to_string(&audio_path).unwrap(), "{broken");
+    assert!(broken.status.contains("not overwritten"));
 }

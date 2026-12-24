@@ -9,7 +9,7 @@ name = "control-room-game"
 path = "src/main.rs"
 
 [dependencies]
-bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui"] }
+bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "bevy_audio", "wav"] }
 clap = { version = "4", features = ["derive"] }
 image = "0.25"
 ocr-core = { path = "../core" }

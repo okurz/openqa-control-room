@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use ocr_core::{
-    Cause, Evidence, EvidenceMark, GateRating, Judgment, JudgmentSession, LlmComment,
-    MissingReason, Phase, ReasonRating, Severity, append_judgment, load_judgments_lenient,
-    render_judgment_comment,
+    AudioSettings, Cause, Evidence, EvidenceMark, GateRating, Judgment, JudgmentSession,
+    LlmComment, MissingReason, Phase, ReasonRating, Severity, SoundEffect, append_judgment,
+    audio_settings_path, load_judgments_lenient, render_judgment_comment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -136,6 +136,9 @@ pub enum UiAction {
     LogToTop,
     ToggleNeedle,
     CycleLogSource,
+    ToggleMute,
+    AdjustMusic(f32),
+    AdjustEffects(f32),
     OpenJobUrl,
     AnswerQuestion(bool),
     SelectLogLine(u32),
@@ -180,6 +183,10 @@ pub struct UiState {
     pub post_in_flight: bool,
     pub progress: ProgressStore,
     pub comment_ids_writable: bool,
+    pub audio_settings: AudioSettings,
+    pub audio_settings_path: PathBuf,
+    pub audio_settings_writable: bool,
+    pub pending_sounds: Vec<SoundEffect>,
 }
 
 impl Default for UiState {
@@ -199,6 +206,10 @@ impl Default for UiState {
             post_in_flight: false,
             progress: ProgressStore::default(),
             comment_ids_writable: true,
+            audio_settings: AudioSettings::default(),
+            audio_settings_path: PathBuf::new(),
+            audio_settings_writable: true,
+            pending_sounds: Vec::new(),
         }
     }
 }
@@ -253,6 +264,19 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
             warnings.push(format!("Warning: could not read progress state: {error}"));
         }
     }
+    let audio_path = audio_settings_path(&config.judgments_path);
+    match AudioSettings::load(&audio_path) {
+        Ok(settings) => {
+            state.audio_settings = settings;
+            state.audio_settings_writable = true;
+        }
+        Err(error) => {
+            state.audio_settings = AudioSettings::default();
+            state.audio_settings_writable = false;
+            warnings.push(format!("Warning: could not read audio settings: {error}"));
+        }
+    }
+    state.audio_settings_path = audio_path;
     let mut status = format!(
         "Loaded {} failed jobs. Player: {}",
         jobs.len(),

@@ -2,6 +2,7 @@ use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use clap::Parser;
 use ocr_game::assets::{Jobs, load_jobs_filtered};
+use ocr_game::audio::{GameAudio, setup_audio, update_audio};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view};
@@ -36,6 +37,7 @@ fn main() {
         .insert_resource(PlayerState::default())
         .insert_resource(ScreenshotState::default())
         .insert_resource(TaskQueue::default())
+        .insert_resource(GameAudio::default())
         .add_systems(
             Startup,
             (
@@ -44,6 +46,7 @@ fn main() {
                 setup_ui_assets,
                 setup_world,
                 setup_ui_root,
+                setup_audio,
             )
                 .chain(),
         )
@@ -54,6 +57,7 @@ fn main() {
                 poll_tasks,
                 update_player_and_target,
                 handle_action_keys,
+                update_audio,
                 update_world_effects,
                 update_world_labels,
                 scroll_panes,
