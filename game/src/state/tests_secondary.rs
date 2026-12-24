@@ -790,3 +790,18 @@ fn imports_leaderboard_comparison_dossier_and_refresh_requests() {
     assert!(state.toast_seconds > 0.0);
     assert!(state.toast_message.contains("Achievement unlocked"));
 }
+
+#[test]
+fn reports_fetch_hint_when_no_snapshots_can_be_loaded() {
+    let config = demo_config();
+    let jobs = Jobs::default();
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert!(state.status.contains("No failed openQA jobs"));
+    assert!(state.status.contains("make fetch"));
+    assert!(state.status.contains("/nonexistent"));
+    let failure = snapshot_load_failure_status(&config.data_dir, "No such file or directory");
+    assert!(failure.contains("Failed to load snapshots"));
+    assert!(failure.contains("make fetch"));
+    assert!(failure.contains("/nonexistent"));
+}

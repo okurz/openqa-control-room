@@ -566,6 +566,21 @@ pub fn apply_trailer_demo(config: &Config, jobs: &Jobs, state: &mut UiState) {
     state.dirty = true;
 }
 
+fn fetch_hint(data_dir: &Path) -> String {
+    format!(
+        "run `make fetch` or `control-room fetch --data {}` first",
+        data_dir.display()
+    )
+}
+
+pub fn snapshot_load_failure_status(data_dir: &Path, error: &str) -> String {
+    format!(
+        "Failed to load snapshots from {}: {error}. To fetch snapshots, {}.",
+        data_dir.display(),
+        fetch_hint(data_dir)
+    )
+}
+
 pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
     if config.record_mode() {
         apply_trailer_demo(config, jobs, state);
@@ -658,11 +673,20 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
     let published_host = config.post_host.as_deref().unwrap_or(&config.host);
     state.published_jobs = state.comment_ids.jobs_for(published_host, &config.player);
     update_progression(config, state, false);
-    let mut status = format!(
-        "Loaded {} failed jobs. Player: {}",
-        jobs.len(),
-        config.player
-    );
+    let mut status = if jobs.is_empty() {
+        format!(
+            "No failed openQA jobs with LLM investigations found in {}. To fetch snapshots, {}. Player: {}",
+            config.data_dir.display(),
+            fetch_hint(&config.data_dir),
+            config.player
+        )
+    } else {
+        format!(
+            "Loaded {} failed jobs. Player: {}",
+            jobs.len(),
+            config.player
+        )
+    };
     for warning in warnings {
         status.push(' ');
         status.push_str(&warning);

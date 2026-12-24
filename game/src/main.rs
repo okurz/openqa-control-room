@@ -6,7 +6,9 @@ use ocr_game::audio::{GameAudio, setup_audio, update_audio};
 use ocr_game::benchmark::{BenchmarkState, run_benchmark};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
-use ocr_game::state::{UiState, initialize_state, setup_initial_view, tick_toast};
+use ocr_game::state::{
+    UiState, initialize_state, setup_initial_view, snapshot_load_failure_status, tick_toast,
+};
 use ocr_game::tasks::{TaskQueue, dispatch_requests, poll_tasks};
 use ocr_game::trailer::{
     TrailerState, setup_trailer, trailer_drive, trailer_systems, trailer_ui_zoom,
@@ -131,7 +133,7 @@ fn load_jobs_system(
             }
         }
         Err(error) => {
-            state.status = format!("Failed to load snapshots: {error}");
+            state.status = snapshot_load_failure_status(&config.data_dir, &error.to_string());
             state.dirty = true;
         }
     }
