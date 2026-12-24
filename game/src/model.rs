@@ -65,14 +65,15 @@ pub fn score_for_player(judgments: &[Judgment], player: &str) -> u32 {
 }
 
 pub fn machine_label(test_name: &str, job_id: u64, outcome: MachineOutcome) -> String {
-    let title = wrap_text(test_name, 18).join("\n");
-    let short = match outcome {
-        MachineOutcome::Fire => "UNJUDGED · FIRE",
-        MachineOutcome::Alarm => "ALARM",
-        MachineOutcome::Smoke => "UNPROVEN · SMOKE",
-        MachineOutcome::Safe => "CLEAR",
+    let _ = outcome;
+    let short_name = if test_name.chars().count() > 16 {
+        let mut shortened: String = test_name.chars().take(15).collect();
+        shortened.push('~');
+        shortened
+    } else {
+        test_name.to_string()
     };
-    format!("{title}\n#{job_id} · {short}")
+    format!("{short_name} #{job_id}")
 }
 
 pub fn layout_positions(
@@ -888,8 +889,8 @@ mod tests {
         assert!(outcome_hint(MachineOutcome::Alarm).contains("alarm"));
         let label = machine_label("very-long-test-name", 42, MachineOutcome::Smoke);
         assert!(label.contains("#42"));
-        assert!(label.contains("SMOKE"));
-        assert!(!label.contains("CLEAR"));
+        assert!(label.contains('~'));
+        assert_eq!(machine_label("jeos", 42, MachineOutcome::Fire), "jeos #42");
     }
 
     #[test]

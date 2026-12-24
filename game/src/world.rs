@@ -800,6 +800,10 @@ pub fn update_world_labels(
             continue;
         };
         let world = Vec3::new(position[0], 3.15, position[2] + 0.2);
+        if world.distance(camera_transform.translation()) > 17.0 {
+            node.display = Display::None;
+            continue;
+        }
         let Ok(screen) = camera.world_to_viewport(camera_transform, world) else {
             node.display = Display::None;
             continue;
