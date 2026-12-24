@@ -11,14 +11,8 @@
     <param name="changesauthor">okurz@suse.com</param>
   </service>
   <service name="download_url">
-    <param name="url">https://github.com/okurz/openqa-control-room/archive/refs/heads/main.tar.gz</param>
-    <param name="filename">openqa-control-room-main.tar.gz</param>
-  </service>
-  <service name="cargo_vendor">
-    <param name="src">*openqa-control-room*.tar.gz</param>
-    <param name="compression">zst</param>
-    <param name="update">false</param>
-    <param name="respect-lockfile">true</param>
+    <param name="url">https://github.com/okurz/openqa-control-room/releases/download/vendor/vendor.tar.zst</param>
+    <param name="filename">vendor.tar.zst</param>
   </service>
   <service name="set_version"/>
   <service name="tar" mode="buildtime"/>

@@ -1,0 +1,42 @@
+---
+name: obs
+# yamllint disable-line rule:truthy
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: obs
+  cancel-in-progress: false
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # build.opensuse.org has no cargo vendoring service, so the dependencies
+      # must exist as a download before the package service run is triggered
+      - name: Vendor dependencies
+        run: |
+          mkdir .cargo
+          cargo vendor --locked > .cargo/config.toml
+          tar -I 'zstd -19 -T0' -cf vendor.tar.zst .cargo vendor
+      - name: Publish vendor archive
+        run: |
+          gh release view vendor >/dev/null 2>&1 \
+            || gh release create vendor --prerelease --target "$GITHUB_SHA" \
+                 --title "Vendored dependencies of main" --notes "Input of the OBS package, replaced on every push."
+          gh release upload vendor vendor.tar.zst --clobber
+      - name: Trigger OBS source service
+        env:
+          OBS_TRIGGER_TOKEN: ${{ secrets.OBS_TRIGGER_TOKEN }}
+        run: |
+          curl --fail-with-body --silent --show-error -X POST \
+            -H "Authorization: Token $OBS_TRIGGER_TOKEN" \
+            "https://api.opensuse.org/trigger/runservice?project=home:okurz:openqa-control-room&package=openqa-control-room"
