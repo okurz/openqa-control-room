@@ -264,10 +264,8 @@ pub fn setup_world(
             .and_then(|shot| job.screenshots.get(shot))
             .map(|image| image.handle.clone());
         let monitor_material = materials.add(StandardMaterial {
-            base_color: Color::BLACK,
+            base_color: Color::WHITE,
             base_color_texture: monitor_texture,
-            emissive: LinearRgba::rgb(0.25, 0.3, 0.35),
-            emissive_texture: None,
             unlit: true,
             ..default()
         });
