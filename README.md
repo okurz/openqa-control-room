@@ -34,6 +34,13 @@ Options:
 - `WASD` / arrow keys move, mouse looks around.
 - Aim at a machine; the prompt shows its job. `E` inspects it.
 
+### Controls (inspect view)
+
+- `←` / `→` or buttons cycle screenshots; `N` toggles the needle image.
+- `L` cycles log excerpts (module autoinst log, serial log).
+- Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
+- `O` opens the job page in the browser; `Esc` or `E` returns to the room.
+
 ## Commands
 
 Fetch read-only job snapshots (defaults to https://openqa.opensuse.org, 2 requests per second):

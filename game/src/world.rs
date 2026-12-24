@@ -11,6 +11,7 @@ use crate::model::{
     pick_machine,
 };
 use crate::state::{Overlay, UiState};
+use crate::tasks::TaskQueue;
 use crate::ui::UiAssets;
 
 pub const MACHINE_COLUMNS: usize = 5;
@@ -557,6 +558,7 @@ pub fn update_player_and_target(
     mut camera_query: Query<&mut Transform, With<FirstPersonCamera>>,
     jobs: Res<Jobs>,
     config: Res<Config>,
+    tasks: Res<TaskQueue>,
     mut state: ResMut<UiState>,
 ) {
     let Ok(mut cursor) = cursor_query.single_mut() else {
@@ -639,6 +641,18 @@ pub fn update_player_and_target(
         if state.target_job != target {
             state.target_job = target;
             state.dirty = true;
+        }
+        if config.interactive
+            && keys.just_pressed(KeyCode::KeyE)
+            && let Some(index) = target
+        {
+            crate::state::handle_action(
+                crate::state::UiAction::OpenInspect(index),
+                &jobs,
+                &config,
+                &mut state,
+                &tasks,
+            );
         }
     } else if state.target_job.is_some() {
         state.target_job = None;

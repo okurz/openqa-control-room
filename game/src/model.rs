@@ -214,6 +214,13 @@ pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+pub fn cycle_index(current: usize, delta: i32, len: usize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (current as i64 + delta as i64).rem_euclid(len as i64) as usize
+}
+
 pub fn select_log_range(anchor: u32, focus: u32) -> (u32, u32) {
     if anchor <= focus {
         (anchor.max(1), focus.max(1))
@@ -538,9 +545,10 @@ pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
         for detail in &module.details {
             let result = detail.result.as_deref().unwrap_or("");
             let text = detail
-                .text
+                .text_data
                 .as_deref()
-                .or(detail.text_data.as_deref())
+                .filter(|value| !value.trim().is_empty())
+                .or(detail.text.as_deref())
                 .unwrap_or("")
                 .trim();
             let is_failure = matches!(result, "fail" | "softfail");
@@ -909,6 +917,15 @@ mod tests {
     }
 
     #[test]
+    fn cycle_index_wraps_in_both_directions() {
+        assert_eq!(cycle_index(0, 1, 3), 1);
+        assert_eq!(cycle_index(2, 1, 3), 0);
+        assert_eq!(cycle_index(0, -1, 3), 2);
+        assert_eq!(cycle_index(5, 0, 0), 0);
+        assert_eq!(cycle_index(1, 5, 4), 2);
+    }
+
+    #[test]
     fn select_log_range_normalizes_order() {
         assert_eq!(select_log_range(3, 7), (3, 7));
         assert_eq!(select_log_range(9, 4), (4, 9));
@@ -1136,6 +1153,17 @@ mod tests {
             }
         }
         assert_eq!(step_entries(&with_more, 2).len(), 2);
+        let mut preferred = sample_snapshot();
+        if let Some(detail) = preferred
+            .failing_modules
+            .first_mut()
+            .and_then(|module| module.details.first_mut())
+        {
+            detail.text_data = Some("full output".to_string());
+        }
+        let entries = step_entries(&preferred, 10);
+        assert!(entries[0].contains("full output"));
+        assert!(!entries[0].contains("boom"));
     }
 
     #[test]

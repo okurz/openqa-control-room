@@ -4,8 +4,12 @@ use clap::Parser;
 use ocr_game::assets::{Jobs, load_jobs};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
-use ocr_game::state::{UiState, initialize_state};
-use ocr_game::ui::{ScreenshotState, drive_screenshot, rebuild_ui, setup_ui_assets, setup_ui_root};
+use ocr_game::state::{UiState, initialize_state, setup_initial_view};
+use ocr_game::tasks::{TaskQueue, poll_tasks};
+use ocr_game::ui::{
+    ScreenshotState, drive_screenshot, handle_overlay_keys, rebuild_ui, scroll_panes,
+    setup_ui_assets, setup_ui_root,
+};
 use ocr_game::world::{PlayerState, setup_world, update_player_and_target, update_world_effects};
 
 fn main() {
@@ -29,10 +33,12 @@ fn main() {
         .insert_resource(UiState::default())
         .insert_resource(PlayerState::default())
         .insert_resource(ScreenshotState::default())
+        .insert_resource(TaskQueue::default())
         .add_systems(
             Startup,
             (
                 load_jobs_system,
+                setup_initial_view_system,
                 setup_ui_assets,
                 setup_world,
                 setup_ui_root,
@@ -42,14 +48,21 @@ fn main() {
         .add_systems(
             Update,
             (
+                poll_tasks,
+                handle_overlay_keys,
                 update_player_and_target,
                 update_world_effects,
+                scroll_panes,
                 rebuild_ui,
                 drive_screenshot,
             )
                 .chain(),
         )
         .run();
+}
+
+fn setup_initial_view_system(config: Res<Config>, jobs: Res<Jobs>, mut state: ResMut<UiState>) {
+    setup_initial_view(&config, &jobs, &mut state);
 }
 
 fn load_jobs_system(
