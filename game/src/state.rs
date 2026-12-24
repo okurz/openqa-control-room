@@ -9,10 +9,10 @@ use crate::cli::{Config, ViewKind};
 use crate::model::{
     CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
     cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index, flip_gate, job_url,
-    log_evidence_mark, needle_for_screenshot, outcome_from_judgment, pop_note_char, push_note_char,
-    rect_from_normalized, score_for_player,
+    log_evidence_mark, needle_for_screenshot, outcome_from_judgment, pop_note_char,
+    post_host_configured, push_note_char, rect_from_normalized, score_for_player,
 };
-use crate::tasks::TaskQueue;
+use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneKind {
@@ -42,6 +42,13 @@ pub struct DragState {
 pub struct CompleteState {
     pub judgment: Judgment,
     pub comment: String,
+    pub send_confirm: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyRequest {
+    pub text: String,
+    pub url: String,
 }
 
 pub struct JudgeState {
@@ -127,6 +134,10 @@ pub enum UiAction {
     NoteInput(String),
     NoteBackspace,
     SubmitRating,
+    CopyAndOpen,
+    RequestPost,
+    CancelPost,
+    ConfirmPost,
 }
 
 #[derive(Resource)]
@@ -140,6 +151,9 @@ pub struct UiState {
     pub target_job: Option<usize>,
     pub comment_ids: CommentIds,
     pub hovered_pane: Option<PaneKind>,
+    pub pending_copy: Option<CopyRequest>,
+    pub pending_post: Option<PostRequest>,
+    pub post_in_flight: bool,
 }
 
 impl Default for UiState {
@@ -154,6 +168,9 @@ impl Default for UiState {
             target_job: None,
             comment_ids: CommentIds::default(),
             hovered_pane: None,
+            pending_copy: None,
+            pending_post: None,
+            post_in_flight: false,
         }
     }
 }
@@ -278,7 +295,11 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
                     if let Some(slot) = state.outcomes.get_mut(job) {
                         *slot = outcome_from_judgment(&judgment);
                     }
-                    judge.complete = Some(CompleteState { judgment, comment });
+                    judge.complete = Some(CompleteState {
+                        judgment,
+                        comment,
+                        send_confirm: false,
+                    });
                 }
             }
             state.overlay = Overlay::Judge(judge);
@@ -491,6 +512,129 @@ pub fn handle_action(
             }
         }
         UiAction::SubmitRating => submit_rating(config, state),
+        UiAction::CopyAndOpen => copy_and_open(config, state),
+        UiAction::RequestPost => {
+            if config.persist
+                && post_host_configured(config.post_host.as_deref())
+                && with_judge(state, |judge| {
+                    if let Some(complete) = &mut judge.complete {
+                        complete.send_confirm = true;
+                    }
+                })
+            {
+                state.dirty = true;
+            }
+        }
+        UiAction::CancelPost => {
+            if with_judge(state, |judge| {
+                if let Some(complete) = &mut judge.complete {
+                    complete.send_confirm = false;
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ConfirmPost => confirm_post(config, state),
+    }
+}
+
+fn copy_and_open(config: &Config, state: &mut UiState) {
+    let (job_id, text) = match &state.overlay {
+        Overlay::Judge(judge) => {
+            let Some(complete) = &judge.complete else {
+                return;
+            };
+            (complete.judgment.job_id, complete.comment.clone())
+        }
+        _ => return,
+    };
+    let url = job_url(&config.host, job_id);
+    state.pending_copy = Some(CopyRequest { text, url });
+    state.status = "Copying comment to clipboard and opening job page...".to_string();
+    state.dirty = true;
+}
+
+fn confirm_post(config: &Config, state: &mut UiState) {
+    if !config.persist {
+        return;
+    }
+    let Some(host) = config
+        .post_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+    else {
+        state.status = "Posting disabled: start with --post-host HOST.".to_string();
+        state.dirty = true;
+        return;
+    };
+    if state.post_in_flight {
+        state.status = "A posting request is already running.".to_string();
+        state.dirty = true;
+        return;
+    }
+    let (job_id, text) = match &mut state.overlay {
+        Overlay::Judge(judge) => {
+            let Some(complete) = &mut judge.complete else {
+                return;
+            };
+            complete.send_confirm = false;
+            (complete.judgment.job_id, complete.comment.clone())
+        }
+        _ => return,
+    };
+    let existing_id = state.comment_ids.get(host, &config.player, job_id);
+    state.pending_post = Some(PostRequest {
+        host: host.to_string(),
+        job_id,
+        player: config.player.clone(),
+        text,
+        existing_id,
+    });
+    state.post_in_flight = true;
+    state.status = format!("Posting comment to {host}...");
+    state.dirty = true;
+}
+
+pub fn apply_post_result(
+    finished: PostFinished,
+    config: &Config,
+    state: &mut UiState,
+) -> Option<CopyRequest> {
+    state.post_in_flight = false;
+    match finished.result {
+        PostResult::Posted { id, updated } => {
+            state
+                .comment_ids
+                .set(&finished.host, &finished.player, finished.job_id, id);
+            let mut save_note = String::new();
+            if config.persist {
+                let path = comments_sidecar_path(&config.judgments_path);
+                if let Err(error) = state.comment_ids.save(&path) {
+                    save_note = format!(" (could not save comment id: {error})");
+                }
+            }
+            state.status = format!(
+                "{} comment {id} on {}{save_note}",
+                if updated { "Updated" } else { "Posted" },
+                finished.host
+            );
+            None
+        }
+        PostResult::MissingCredentials => {
+            state.status = format!(
+                "No API credentials for {} in client.conf; copied comment and opened job page.",
+                finished.host
+            );
+            Some(CopyRequest {
+                text: finished.comment,
+                url: finished.url,
+            })
+        }
+        PostResult::Failed(message) => {
+            state.status = format!("Posting failed: {message}");
+            None
+        }
     }
 }
 
@@ -848,7 +992,11 @@ fn submit_rating(config: &Config, state: &mut UiState) {
     if let Some(judge) = judge_mut(state) {
         judge.rating.note_editing = false;
         judge.error = None;
-        judge.complete = Some(CompleteState { judgment, comment });
+        judge.complete = Some(CompleteState {
+            judgment,
+            comment,
+            send_confirm: false,
+        });
     }
     state.dirty = true;
 }
@@ -1318,5 +1466,168 @@ mod tests {
         let mut empty_state = UiState::default();
         setup_initial_view(&config, &empty, &mut empty_state);
         assert!(matches!(empty_state.overlay, Overlay::None));
+    }
+
+    #[test]
+    fn send_actions_use_confirmation_existing_id_and_fallbacks() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("judgments.jsonl");
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+            "--host",
+            "https://example.test",
+            "--post-host",
+            "http://localhost:9999",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        assert!(config.persist);
+        let jobs = sample_jobs();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        for _ in 0..3 {
+            handle_action(
+                UiAction::AnswerQuestion(false),
+                &jobs,
+                &config,
+                &mut state,
+                &tasks,
+            );
+        }
+        handle_action(
+            UiAction::ChooseMissing(MissingReason::Unknown),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::ChooseSeverity(Severity::Unknown),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::Reveal, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleCause, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleBisect, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleRestart, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleReasons, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::SubmitRating, &jobs, &config, &mut state, &tasks);
+        assert!(path.exists());
+        let comment = judge(&state)
+            .complete
+            .as_ref()
+            .expect("complete")
+            .comment
+            .clone();
+        handle_action(UiAction::CopyAndOpen, &jobs, &config, &mut state, &tasks);
+        let copy = state.pending_copy.clone().expect("copy request");
+        assert_eq!(copy.text, comment);
+        assert_eq!(copy.url, "https://example.test/tests/42");
+        handle_action(UiAction::RequestPost, &jobs, &config, &mut state, &tasks);
+        assert!(
+            judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::CancelPost, &jobs, &config, &mut state, &tasks);
+        assert!(
+            !judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::RequestPost, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ConfirmPost, &jobs, &config, &mut state, &tasks);
+        let request = state.pending_post.clone().expect("post request");
+        assert_eq!(request.host, "http://localhost:9999");
+        assert_eq!(request.player, "alice");
+        assert_eq!(request.job_id, 42);
+        assert_eq!(request.text, comment);
+        assert_eq!(request.existing_id, None);
+        assert!(state.post_in_flight);
+        handle_action(UiAction::ConfirmPost, &jobs, &config, &mut state, &tasks);
+        assert!(state.status.contains("already running"));
+        state.post_in_flight = false;
+        state
+            .comment_ids
+            .set("http://localhost:9999", "alice", 42, 77);
+        handle_action(UiAction::ConfirmPost, &jobs, &config, &mut state, &tasks);
+        assert_eq!(
+            state
+                .pending_post
+                .as_ref()
+                .and_then(|post| post.existing_id),
+            Some(77)
+        );
+        let finished = PostFinished {
+            host: "http://localhost:9999".to_string(),
+            player: "alice".to_string(),
+            job_id: 42,
+            comment: comment.clone(),
+            url: "https://example.test/tests/42".to_string(),
+            result: PostResult::Posted {
+                id: 88,
+                updated: false,
+            },
+        };
+        let fallback = apply_post_result(finished.clone(), &config, &mut state);
+        assert!(fallback.is_none());
+        assert!(!state.post_in_flight);
+        assert_eq!(
+            state.comment_ids.get("http://localhost:9999", "alice", 42),
+            Some(88)
+        );
+        assert!(state.status.starts_with("Posted comment 88"));
+        let sidecar = comments_sidecar_path(&path);
+        assert_eq!(
+            CommentIds::load(&sidecar).get("http://localhost:9999", "alice", 42),
+            Some(88)
+        );
+        let mut updated = finished.clone();
+        updated.result = PostResult::Posted {
+            id: 88,
+            updated: true,
+        };
+        apply_post_result(updated, &config, &mut state);
+        assert!(state.status.starts_with("Updated comment 88"));
+        let mut missing = finished.clone();
+        missing.result = PostResult::MissingCredentials;
+        let fallback = apply_post_result(missing, &config, &mut state).expect("fallback copy");
+        assert_eq!(fallback.text, comment);
+        assert_eq!(fallback.url, "https://example.test/tests/42");
+        assert!(state.status.contains("No API credentials"));
+        let mut failed = finished;
+        failed.result = PostResult::Failed("boom".to_string());
+        assert!(apply_post_result(failed, &config, &mut state).is_none());
+        assert!(state.status.contains("Posting failed: boom"));
+        let mut demo = config.clone();
+        demo.persist = false;
+        state.post_in_flight = false;
+        state.pending_post = None;
+        handle_action(UiAction::RequestPost, &jobs, &demo, &mut state, &tasks);
+        assert!(
+            !judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::ConfirmPost, &jobs, &demo, &mut state, &tasks);
+        assert!(state.pending_post.is_none());
+        let mut no_post = config.clone();
+        no_post.post_host = None;
+        state.post_in_flight = false;
+        handle_action(UiAction::ConfirmPost, &jobs, &no_post, &mut state, &tasks);
+        assert!(state.status.contains("Posting disabled"));
     }
 }

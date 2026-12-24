@@ -1,25 +1,45 @@
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bevy::prelude::*;
+use ocr_core::{ApiCredentials, Error, OpenQaClient};
 
-use crate::state::UiState;
+use crate::cli::Config;
+use crate::model::post_host_configured;
+use crate::state::{CopyRequest, UiState, apply_post_result};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostRequest {
+    pub host: String,
+    pub job_id: u64,
+    pub player: String,
+    pub text: String,
+    pub existing_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostResult {
+    Posted { id: u64, updated: bool },
+    MissingCredentials,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PostFinished {
+    pub host: String,
+    pub player: String,
+    pub job_id: u64,
+    pub comment: String,
+    pub url: String,
+    pub result: PostResult,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskResult {
     Status(String),
-}
-
-pub fn poll_tasks(tasks: Res<TaskQueue>, mut state: ResMut<UiState>) {
-    while let Some(result) = tasks.try_recv() {
-        match result {
-            TaskResult::Status(message) => {
-                state.status = message;
-                state.dirty = true;
-            }
-        }
-    }
+    PostFinished(PostFinished),
 }
 
 #[derive(Resource)]
@@ -50,12 +70,150 @@ impl TaskQueue {
     pub fn open_url(&self, url: String) {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let result = Command::new("xdg-open")
-                .arg(&url)
-                .spawn()
-                .map(|_| format!("Opened {url}"))
-                .unwrap_or_else(|error| format!("Could not open browser: {error}"));
-            let _ = sender.send(TaskResult::Status(result));
+            let message = match open_browser(&url) {
+                Ok(()) => format!("Opened {url}"),
+                Err(error) => format!("Could not open browser: {error}"),
+            };
+            let _ = sender.send(TaskResult::Status(message));
         });
     }
+
+    pub fn copy_and_open(&self, request: CopyRequest) {
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let copied = copy_to_clipboard(&request.text);
+            let opened = open_browser(&request.url);
+            let message = match (copied, opened) {
+                (Ok(()), Ok(())) => {
+                    format!(
+                        "Copied judgment comment to clipboard and opened {}",
+                        request.url
+                    )
+                }
+                (Ok(()), Err(error)) => {
+                    format!("Copied judgment comment to clipboard; could not open browser: {error}")
+                }
+                (Err(error), Ok(())) => {
+                    format!("Opened {}; clipboard copy failed: {error}", request.url)
+                }
+                (Err(copy_error), Err(open_error)) => format!(
+                    "Clipboard copy failed: {copy_error}; could not open browser: {open_error}"
+                ),
+            };
+            let _ = sender.send(TaskResult::Status(message));
+        });
+    }
+
+    pub fn post_comment(&self, request: PostRequest, url: String) {
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let result = match ApiCredentials::from_default_config(&request.host) {
+                Ok(credentials) => {
+                    let client = OpenQaClient::new(&request.host)
+                        .map(|client| client.with_credentials(credentials));
+                    match client {
+                        Ok(client) => match client.upsert_comment(
+                            request.job_id,
+                            &request.text,
+                            request.existing_id,
+                        ) {
+                            Ok(posted) => PostResult::Posted {
+                                id: posted.id,
+                                updated: posted.updated,
+                            },
+                            Err(error) => classify_error(error),
+                        },
+                        Err(error) => classify_error(error),
+                    }
+                }
+                Err(error) => classify_error(error),
+            };
+            let _ = sender.send(TaskResult::PostFinished(PostFinished {
+                host: request.host,
+                player: request.player,
+                job_id: request.job_id,
+                comment: request.text,
+                url,
+                result,
+            }));
+        });
+    }
+}
+
+fn classify_error(error: Error) -> PostResult {
+    match error {
+        Error::MissingCredentials { .. } => PostResult::MissingCredentials,
+        other => PostResult::Failed(other.to_string()),
+    }
+}
+
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    const COMMANDS: [(&str, &[&str]); 2] =
+        [("wl-copy", &[]), ("xclip", &["-selection", "clipboard"])];
+    let mut last_error = String::from("no clipboard command available");
+    for (command, args) in COMMANDS {
+        let spawned = Command::new(command)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = spawned else {
+            continue;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(text.as_bytes());
+        }
+        match child.wait() {
+            Ok(status) if status.success() => return Ok(()),
+            Ok(status) => last_error = format!("{command} exited with {status}"),
+            Err(error) => last_error = format!("{command} failed: {error}"),
+        }
+    }
+    Err(last_error)
+}
+
+fn open_browser(url: &str) -> Result<(), String> {
+    Command::new("xdg-open")
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+}
+
+pub fn dispatch_requests(tasks: Res<TaskQueue>, config: Res<Config>, mut state: ResMut<UiState>) {
+    if !config.interactive {
+        return;
+    }
+    if let Some(copy) = state.pending_copy.take() {
+        tasks.copy_and_open(copy);
+    }
+    if let Some(post) = state.pending_post.take() {
+        let url = crate::model::job_url(&config.host, post.job_id);
+        tasks.post_comment(post, url);
+    }
+}
+
+pub fn poll_tasks(tasks: Res<TaskQueue>, config: Res<Config>, mut state: ResMut<UiState>) {
+    while let Some(result) = tasks.try_recv() {
+        match result {
+            TaskResult::Status(message) => {
+                state.status = message;
+                state.dirty = true;
+            }
+            TaskResult::PostFinished(finished) => {
+                if let Some(copy) = apply_post_result(finished, &config, &mut state) {
+                    tasks.copy_and_open(copy);
+                }
+                state.dirty = true;
+            }
+        }
+    }
+}
+
+pub fn ensure_post_available(config: &Config) -> bool {
+    config.persist && post_host_configured(config.post_host.as_deref())
 }

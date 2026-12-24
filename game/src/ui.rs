@@ -14,7 +14,7 @@ use crate::model::{
     needle_for_screenshot, prompt_for_outcome, reveal_lines, severity_choices, wrap_text,
 };
 use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
-use crate::tasks::TaskQueue;
+use crate::tasks::{TaskQueue, ensure_post_available};
 
 #[derive(Resource)]
 pub struct UiAssets {
@@ -174,7 +174,7 @@ pub fn rebuild_ui(
             }
             Overlay::Judge(judge) => {
                 if let Some(job) = jobs.get(judge.job) {
-                    build_judge(parent, &assets, job, judge, &status);
+                    build_judge(parent, &assets, job, judge, &status, &config);
                 }
             }
             Overlay::None => {
@@ -869,6 +869,7 @@ fn build_judge(
     job: &JobData,
     judge: &JudgeState,
     status: &str,
+    config: &Config,
 ) {
     let snapshot = &job.snapshot;
     let test_name = snapshot.test.as_deref().unwrap_or(&snapshot.name);
@@ -982,7 +983,7 @@ fn build_judge(
                 ))
                 .with_children(|right| {
                     if judge.complete.is_some() {
-                        build_complete_panel(right, assets, judge);
+                        build_complete_panel(right, assets, judge, config);
                     } else if judge.revealed.is_some()
                         && matches!(judge.session.phase(), Phase::Rating)
                     {
@@ -1872,7 +1873,12 @@ fn spawn_reason_row(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge:
         });
 }
 
-fn build_complete_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: &JudgeState) {
+fn build_complete_panel(
+    parent: &mut ChildSpawnerCommands,
+    assets: &UiAssets,
+    judge: &JudgeState,
+    config: &Config,
+) {
     let Some(complete) = &judge.complete else {
         return;
     };
@@ -1944,6 +1950,80 @@ fn build_complete_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, ju
                         Pickable::IGNORE,
                     ));
                 });
+        });
+    let host = config
+        .post_host
+        .as_deref()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_string();
+    let can_post = ensure_post_available(config);
+    parent
+        .spawn((
+            panel_node(Val::Auto, 0.0, FlexDirection::Column),
+            BackgroundColor(PANEL_BG),
+            BorderColor::all(PANEL_BORDER),
+        ))
+        .with_children(|panel| {
+            panel
+                .spawn((
+                    Node {
+                        width: percent(100),
+                        flex_direction: FlexDirection::Row,
+                        flex_wrap: FlexWrap::Wrap,
+                        align_items: AlignItems::Center,
+                        column_gap: px(8),
+                        row_gap: px(6),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|row| {
+                    spawn_button(
+                        row,
+                        assets,
+                        "Copy to clipboard and open job page [C]",
+                        UiAction::CopyAndOpen,
+                        true,
+                    );
+                    if can_post {
+                        if complete.send_confirm {
+                            spawn_button(
+                                row,
+                                assets,
+                                "Confirm post [Y]",
+                                UiAction::ConfirmPost,
+                                true,
+                            );
+                            spawn_button(row, assets, "Cancel [Esc]", UiAction::CancelPost, false);
+                        } else {
+                            spawn_button(
+                                row,
+                                assets,
+                                format!("Post to {host} [P]"),
+                                UiAction::RequestPost,
+                                false,
+                            );
+                        }
+                    }
+                });
+            if complete.send_confirm {
+                spawn_wrapped(
+                    panel,
+                    assets,
+                    &format!("Post this comment publicly as {} to {host}?", config.player),
+                    13.0,
+                    TEXT_WARN,
+                    78,
+                );
+            } else if !can_post {
+                let message = if config.post_host.is_none() {
+                    "Posting disabled: start with --post-host HOST to enable."
+                } else {
+                    "Posting disabled in demo/screenshot mode."
+                };
+                spawn_label(panel, assets, message, 12.5, TEXT_DIM);
+            }
         });
 }
 
@@ -2094,8 +2174,27 @@ pub fn handle_action_keys(
             let complete = judge.complete.is_some();
             let phase = judge.session.phase().clone();
             if complete {
-                if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {
-                    actions.push(UiAction::CloseOverlay);
+                let confirming = judge
+                    .complete
+                    .as_ref()
+                    .is_some_and(|complete| complete.send_confirm);
+                if confirming {
+                    if keys.any_pressed([KeyCode::Enter, KeyCode::KeyY]) {
+                        actions.push(UiAction::ConfirmPost);
+                    }
+                    if keys.any_pressed([KeyCode::Escape, KeyCode::KeyN]) {
+                        actions.push(UiAction::CancelPost);
+                    }
+                } else {
+                    if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {
+                        actions.push(UiAction::CloseOverlay);
+                    }
+                    if keys.just_pressed(KeyCode::KeyC) {
+                        actions.push(UiAction::CopyAndOpen);
+                    }
+                    if keys.just_pressed(KeyCode::KeyP) {
+                        actions.push(UiAction::RequestPost);
+                    }
                 }
             } else {
                 if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {

@@ -5,7 +5,7 @@ use ocr_game::assets::{Jobs, load_jobs};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view};
-use ocr_game::tasks::{TaskQueue, poll_tasks};
+use ocr_game::tasks::{TaskQueue, dispatch_requests, poll_tasks};
 use ocr_game::ui::{
     ScreenshotState, drive_screenshot, handle_action_keys, rebuild_ui, scroll_panes,
     setup_ui_assets, setup_ui_root, update_drag_overlay,
@@ -50,6 +50,7 @@ fn main() {
         .add_systems(
             Update,
             (
+                dispatch_requests,
                 poll_tasks,
                 update_player_and_target,
                 handle_action_keys,

@@ -25,8 +25,9 @@ Options:
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
 - `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
 - `--demo`: play without writing judgments or posting.
-- `--screenshot PATH [--view room|inspect|question|reveal] [--job ID]`: render one
-  view for a few frames, save a PNG and exit without writing judgments or posting.
+- `--screenshot PATH [--view room|inspect|question|reveal|complete] [--job ID]`:
+  render one view for a few frames, save a PNG and exit without writing judgments
+  or posting.
 
 ### Controls (room)
 
@@ -57,6 +58,23 @@ The flow is driven by `ocr_core::JudgmentSession`; the LLM comment stays hidden 
 - Outcome effects in the room: product defect `yes` spins a red alarm light,
   `no` puts the fire out, `unproven` leaves smoke (never shown as safe).
 - `Esc` closes or leaves the current view without recording an unfinished judgment.
+
+### Send to openQA (optional, never automatic)
+
+After rating, the game shows the exact comment text from `render_judgment_comment`.
+
+- `C` or "Copy to clipboard and open job page" puts the comment on the clipboard
+  and opens the job page in the browser (`--host HOST`, default
+  `https://openqa.opensuse.org`).
+- API posting is available only when started with `--post-host HOST`, never in
+  `--demo` or `--screenshot` mode. `P` asks for confirmation, `Y`/Enter posts and
+  `Esc` cancels. Only that host is contacted, on a background thread.
+- Credentials come from `~/.config/openqa/client.conf` and are never logged or
+  stored by the game. Without credentials (`MissingCredentials`) the game copies
+  the comment to the clipboard and opens the job page instead.
+- The returned comment id is remembered in `<judgments>.comments.json`; posting
+  again for the same player and job updates that comment instead of creating a
+  second one.
 
 ## Commands
 
