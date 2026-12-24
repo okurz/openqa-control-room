@@ -6,8 +6,9 @@ use bevy::prelude::*;
 use ocr_core::{
     AudioSettings, Cause, CauseRating, Evidence, EvidenceMark, GateRating, JobComparison,
     JobContext, Judgment, JudgmentSession, LeaderboardRow, LlmComment, MissingReason, Phase,
-    ProgressReport, ReasonRating, Severity, SoundEffect, append_judgment, audio_settings_path,
-    compare_jobs, evaluate_progress, leaderboard, load_judgments_lenient, rank_title,
+    PostOutbox, PostingSettings, ProgressReport, ReasonRating, Severity, SoundEffect,
+    append_judgment, audio_settings_path, compare_jobs, evaluate_progress, leaderboard,
+    load_judgments_lenient, outbox_path, posting_settings_path, rank_title,
     render_judgment_comment,
 };
 use serde::{Deserialize, Serialize};
@@ -126,6 +127,7 @@ pub enum Overlay {
     Inspect(InspectState),
     Judge(JudgeState),
     Dossier,
+    PostSettings,
 }
 
 #[derive(Debug, Clone)]
@@ -174,6 +176,9 @@ pub enum UiAction {
     ConfirmPost,
     ToggleDossier,
     RefreshComments,
+    OpenPostSettings,
+    EnableAutoPost,
+    DisableAutoPost,
 }
 #[derive(Resource)]
 pub struct UiState {
@@ -205,6 +210,14 @@ pub struct UiState {
     pub comparisons: Vec<JobComparison>,
     pub pending_comments_refresh: bool,
     pub comments_refresh_in_flight: bool,
+    pub posting_settings: PostingSettings,
+    pub posting_settings_path: PathBuf,
+    pub posting_settings_writable: bool,
+    pub outbox: PostOutbox,
+    pub outbox_path: PathBuf,
+    pub outbox_writable: bool,
+    pub auto_post_session_off: bool,
+    pub post_settings_return: Option<Box<Overlay>>,
     pub toast_message: String,
     pub toast_seconds: f32,
     pub dossier_return: Option<Box<Overlay>>,
@@ -241,6 +254,14 @@ impl Default for UiState {
             comparisons: Vec::new(),
             pending_comments_refresh: false,
             comments_refresh_in_flight: false,
+            posting_settings: PostingSettings::default(),
+            posting_settings_path: PathBuf::new(),
+            posting_settings_writable: true,
+            outbox: PostOutbox::default(),
+            outbox_path: PathBuf::new(),
+            outbox_writable: true,
+            auto_post_session_off: false,
+            post_settings_return: None,
             toast_message: String::new(),
             toast_seconds: 0.0,
             dossier_return: None,
@@ -368,6 +389,14 @@ pub fn apply_trailer_demo(config: &Config, jobs: &Jobs, state: &mut UiState) {
     state.comparisons.clear();
     state.pending_comments_refresh = false;
     state.comments_refresh_in_flight = false;
+    state.posting_settings = PostingSettings::default();
+    state.posting_settings_path = PathBuf::new();
+    state.posting_settings_writable = false;
+    state.outbox = PostOutbox::default();
+    state.outbox_path = PathBuf::new();
+    state.outbox_writable = false;
+    state.auto_post_session_off = false;
+    state.post_settings_return = None;
     state.toast_message.clear();
     state.toast_seconds = 0.0;
     state.dossier_return = None;
@@ -650,6 +679,40 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
         }
     }
     state.audio_settings_path = audio_path;
+    let settings_path = posting_settings_path(&config.judgments_path);
+    let outbox_file_path = outbox_path(&config.judgments_path);
+    if config.posting_allowed() {
+        match PostingSettings::load(&settings_path) {
+            Ok(settings) => {
+                state.posting_settings = settings;
+                state.posting_settings_writable = true;
+            }
+            Err(error) => {
+                state.posting_settings = PostingSettings::default();
+                state.posting_settings_writable = false;
+                warnings.push(format!("Warning: could not read posting settings: {error}"));
+            }
+        }
+        match PostOutbox::load(&outbox_file_path) {
+            Ok(outbox) => {
+                state.outbox = outbox;
+                state.outbox_writable = true;
+            }
+            Err(error) => {
+                state.outbox = PostOutbox::default();
+                state.outbox_writable = false;
+                warnings.push(format!("Warning: could not read posting outbox: {error}"));
+            }
+        }
+    } else {
+        state.posting_settings = PostingSettings::default();
+        state.posting_settings_writable = false;
+        state.outbox = PostOutbox::default();
+        state.outbox_writable = false;
+    }
+    state.posting_settings_path = settings_path;
+    state.outbox_path = outbox_file_path;
+    state.auto_post_session_off = false;
     state.local_judgments = judgments.clone();
     state.imported_judgments.clear();
     state.refreshed_judgments.clear();
@@ -673,8 +736,10 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
         }
     }
     state.contexts = contexts_for_jobs(jobs);
-    let published_host = config.post_host.as_deref().unwrap_or(&config.host);
-    state.published_jobs = state.comment_ids.jobs_for(published_host, &config.player);
+    let published_host = effective_auto_host(config, state)
+        .or_else(|| config.post_host.clone())
+        .unwrap_or_else(|| config.host.clone());
+    state.published_jobs = state.comment_ids.jobs_for(&published_host, &config.player);
     update_progression(config, state, false);
     let mut status = if jobs.is_empty() {
         format!(
@@ -821,8 +886,11 @@ mod session;
 
 pub use actions::handle_action;
 use actions::*;
-pub use posting::apply_post_result;
 use posting::*;
+pub use posting::{
+    apply_post_result, consent_host, effective_auto_host, effective_post_transport, persist_outbox,
+    queue_next_auto_post,
+};
 pub use progress::{JobProgress, ProgressStore, progress_sidecar_path};
 use session::*;
 

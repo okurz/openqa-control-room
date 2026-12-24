@@ -67,7 +67,7 @@ pub fn handle_action(
                 Overlay::Inspect(inspect) => Some(inspect.job),
                 Overlay::Judge(judge) => Some(judge.job),
                 Overlay::None => state.target_job,
-                Overlay::Dossier => None,
+                Overlay::Dossier | Overlay::PostSettings => None,
             };
             if let Some(index) = job
                 && let Some(job_data) = jobs.get(index)
@@ -267,7 +267,7 @@ pub fn handle_action(
         UiAction::SubmitRating => submit_rating(config, state),
         UiAction::CopyAndOpen => copy_and_open(config, state),
         UiAction::RequestPost => {
-            if config.persist
+            if config.posting_allowed()
                 && post_host_configured(config.post_host.as_deref())
                 && with_judge(state, |judge| {
                     if let Some(complete) = &mut judge.complete {
@@ -288,6 +288,9 @@ pub fn handle_action(
             }
         }
         UiAction::ConfirmPost => confirm_post(config, state),
+        UiAction::OpenPostSettings => open_post_settings(config, state),
+        UiAction::EnableAutoPost => enable_auto_post(config, state),
+        UiAction::DisableAutoPost => disable_auto_post(config, state),
     }
 }
 
@@ -354,7 +357,7 @@ pub(super) fn cycle_screenshot(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             true
         }
-        Overlay::None | Overlay::Dossier => false,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => false,
     };
     if changed {
         state.dirty = true;
@@ -365,7 +368,7 @@ pub(super) fn toggle_needle(state: &mut UiState) {
     match &mut state.overlay {
         Overlay::Inspect(inspect) => inspect.show_needle = !inspect.show_needle,
         Overlay::Judge(judge) => judge.show_needle = !judge.show_needle,
-        Overlay::None | Overlay::Dossier => return,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => return,
     }
     state.dirty = true;
 }
@@ -391,7 +394,7 @@ pub(super) fn cycle_log_source(jobs: &Jobs, state: &mut UiState) {
                 judge.pending_mark = None;
             }
         }
-        Overlay::None | Overlay::Dossier => return,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => return,
     }
     state.dirty = true;
 }
@@ -449,7 +452,7 @@ fn step_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             changed
         }
-        Overlay::None | Overlay::Dossier => false,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => false,
     };
     if changed {
         state.dirty = true;
@@ -498,7 +501,7 @@ fn module_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             changed
         }
-        Overlay::None | Overlay::Dossier => false,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => false,
     };
     if changed {
         state.dirty = true;
@@ -545,7 +548,7 @@ fn select_module(jobs: &Jobs, state: &mut UiState, index: usize) {
             }
             changed
         }
-        Overlay::None | Overlay::Dossier => false,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => false,
     };
     if changed {
         state.dirty = true;
@@ -595,7 +598,7 @@ fn select_step(jobs: &Jobs, state: &mut UiState, index: usize) {
             }
             changed
         }
-        Overlay::None | Overlay::Dossier => false,
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => false,
     };
     if changed {
         state.dirty = true;
@@ -703,7 +706,7 @@ fn log_to_top(state: &mut UiState) {
             judge.log_scroll = None;
             state.dirty = true;
         }
-        Overlay::None | Overlay::Dossier => {}
+        Overlay::None | Overlay::Dossier | Overlay::PostSettings => {}
     }
 }
 
@@ -742,6 +745,9 @@ pub(super) fn close_overlay(state: &mut UiState) {
         Overlay::None => {}
         Overlay::Dossier => {
             toggle_dossier(state);
+        }
+        Overlay::PostSettings => {
+            close_post_settings(state);
         }
         Overlay::Inspect(_) => {
             state.overlay = Overlay::None;

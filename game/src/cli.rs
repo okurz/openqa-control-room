@@ -1,8 +1,13 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
+use ocr_core::PostTransport;
 
 use crate::fire::{DEFAULT_ESCALATE_AFTER, FireStyle};
+
+fn parse_transport(input: &str) -> Result<PostTransport, String> {
+    input.parse()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ViewKind {
@@ -68,6 +73,13 @@ pub struct Args {
     pub host: String,
     #[arg(long)]
     pub post_host: Option<String>,
+    #[arg(
+        long = "auto-post",
+        help = "Automatically post each newly completed judgment to this host"
+    )]
+    pub auto_post: Option<String>,
+    #[arg(long, value_parser = parse_transport)]
+    pub transport: Option<PostTransport>,
     #[arg(long)]
     pub screenshot: Option<PathBuf>,
     #[arg(long)]
@@ -104,6 +116,8 @@ pub struct Config {
     pub judgments_path: PathBuf,
     pub host: String,
     pub post_host: Option<String>,
+    pub auto_post_host: Option<String>,
+    pub transport: Option<PostTransport>,
     pub view: ViewKind,
     pub job: Option<u64>,
     pub module: Option<String>,
@@ -129,6 +143,8 @@ impl Config {
             judgments_path,
             host: args.host.clone(),
             post_host: args.post_host.clone(),
+            auto_post_host: args.auto_post.clone(),
+            transport: args.transport,
             view: args.view,
             job: args.job,
             module: args.module.clone(),
@@ -159,6 +175,14 @@ impl Config {
 
     pub fn silent_audio(&self) -> bool {
         self.screenshot_mode() || self.record_mode() || self.benchmark_seconds.is_some()
+    }
+
+    pub fn posting_allowed(&self) -> bool {
+        self.persist
+            && self.interactive
+            && self.screenshot.is_none()
+            && self.record_dir.is_none()
+            && self.benchmark_seconds.is_none()
     }
 }
 
@@ -232,6 +256,37 @@ mod tests {
         assert!(parse_seconds("abc").is_err());
         assert!(Args::try_parse_from(["control-room-game", "--fire", "bogus"]).is_err());
         assert!(Args::try_parse_from(["control-room-game", "--escalate-after", "-2"]).is_err());
+    }
+
+    #[test]
+    fn parses_auto_post_and_transport_options() {
+        let args = parse(&[
+            "control-room-game",
+            "--auto-post",
+            "http://localhost:9999",
+            "--transport",
+            "curl",
+        ]);
+        assert_eq!(args.auto_post.as_deref(), Some("http://localhost:9999"));
+        let config = Config::from_args(&args, "alice".to_string());
+        assert_eq!(
+            config.auto_post_host.as_deref(),
+            Some("http://localhost:9999")
+        );
+        assert_eq!(config.transport, Some(ocr_core::PostTransport::Curl));
+        let openqa_cli = parse(&["control-room-game", "--transport", "openqa-cli"]);
+        assert_eq!(
+            Config::from_args(&openqa_cli, "alice".to_string()).transport,
+            Some(ocr_core::PostTransport::OpenQaCli)
+        );
+        let builtin = parse(&["control-room-game", "--transport", "builtin"]);
+        assert_eq!(
+            Config::from_args(&builtin, "alice".to_string()).transport,
+            Some(ocr_core::PostTransport::Builtin)
+        );
+        assert!(Args::try_parse_from(["control-room-game", "--transport", "bogus"]).is_err());
+        let benchmark = parse(&["control-room-game", "--benchmark", "1"]);
+        assert!(!Config::from_args(&benchmark, "alice".to_string()).posting_allowed());
     }
 
     #[test]

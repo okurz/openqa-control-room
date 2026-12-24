@@ -110,6 +110,18 @@ pub(super) fn build_dossier(
                             UiAction::RefreshComments,
                             state.comments_refresh_in_flight,
                         );
+                        let auto_post_on = effective_auto_host(config, state).is_some();
+                        spawn_chip(
+                            buttons,
+                            assets,
+                            if auto_post_on {
+                                "Auto-post: on [A]"
+                            } else {
+                                "Auto-post: off [A]"
+                            },
+                            UiAction::OpenPostSettings,
+                            auto_post_on,
+                        );
                         spawn_chip(
                             buttons,
                             assets,

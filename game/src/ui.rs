@@ -18,7 +18,10 @@ use crate::model::{
     needle_area_kind, needle_area_rect, needle_for_screenshot, prompt_for_outcome, reveal_text,
     severity_choices, step_entries_scroll_offset, timeline_modules, visible_log_lines, wrap_text,
 };
-use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
+use crate::state::{
+    InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, consent_host,
+    effective_auto_host, effective_post_transport, handle_action,
+};
 use crate::tasks::{TaskQueue, ensure_post_available};
 
 #[derive(Resource)]
@@ -259,6 +262,9 @@ pub fn rebuild_ui(
             Overlay::Dossier => {
                 build_dossier(parent, &assets, &config, &state);
             }
+            Overlay::PostSettings => {
+                build_post_settings(parent, &assets, &config, &state);
+            }
             Overlay::None => {
                 let toast = if state.toast_seconds > 0.0 {
                     state.toast_message.as_str()
@@ -287,6 +293,7 @@ mod evidence;
 mod input;
 mod judge;
 mod logs;
+mod posting;
 mod rating;
 mod room;
 
@@ -298,5 +305,6 @@ pub use input::{
 };
 use judge::*;
 use logs::*;
+use posting::*;
 use rating::*;
 use room::*;

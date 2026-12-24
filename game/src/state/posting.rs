@@ -1,4 +1,7 @@
 use super::*;
+use ocr_core::{
+    DEFAULT_POST_INTERVAL_SECONDS, PostTransport, PostingTools, resolve_transport, unix_now,
+};
 
 pub(super) fn copy_and_open(config: &Config, state: &mut UiState) {
     let (job_id, text) = match &state.overlay {
@@ -16,8 +19,133 @@ pub(super) fn copy_and_open(config: &Config, state: &mut UiState) {
     state.dirty = true;
 }
 
-pub(super) fn confirm_post(config: &Config, state: &mut UiState) {
+pub fn effective_auto_host(config: &Config, state: &UiState) -> Option<String> {
+    if state.auto_post_session_off || !config.posting_allowed() {
+        return None;
+    }
+    if let Some(host) = config
+        .auto_post_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|host| !host.is_empty())
+    {
+        return Some(host.trim_end_matches('/').to_string());
+    }
+    state
+        .posting_settings
+        .effective_enabled_host()
+        .map(|host| host.trim_end_matches('/').to_string())
+}
+
+pub fn effective_post_transport(config: &Config, state: &UiState) -> PostTransport {
+    resolve_transport(
+        config.transport.or(state.posting_settings.transport),
+        &PostingTools::detect(),
+    )
+}
+
+pub fn consent_host(config: &Config, state: &UiState) -> String {
+    effective_auto_host(config, state)
+        .or_else(|| {
+            config
+                .post_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(|host| host.trim_end_matches('/').to_string())
+        })
+        .or_else(|| {
+            state
+                .posting_settings
+                .host
+                .as_deref()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(|host| host.trim_end_matches('/').to_string())
+        })
+        .unwrap_or_else(|| config.host.trim().trim_end_matches('/').to_string())
+}
+
+fn persist_posting_settings(config: &Config, state: &mut UiState) -> bool {
     if !config.persist {
+        return true;
+    }
+    if !state.posting_settings_writable {
+        state.status = "Posting settings file unreadable; not overwritten".to_string();
+        return false;
+    }
+    if let Err(error) = state.posting_settings.save(&state.posting_settings_path) {
+        state.status = format!("Could not save posting settings: {error}");
+        return false;
+    }
+    true
+}
+
+pub fn persist_outbox(config: &Config, state: &mut UiState) -> bool {
+    if !config.persist {
+        return true;
+    }
+    if !state.outbox_writable {
+        return false;
+    }
+    if let Err(error) = state.outbox.save(&state.outbox_path) {
+        state.status = format!("Could not save posting outbox: {error}");
+        return false;
+    }
+    true
+}
+
+pub(super) fn open_post_settings(config: &Config, state: &mut UiState) {
+    if !config.posting_allowed() {
+        state.status =
+            "Auto-post is unavailable in demo, screenshot, record or benchmark mode.".to_string();
+        state.dirty = true;
+        return;
+    }
+    let previous = std::mem::take(&mut state.overlay);
+    state.post_settings_return = Some(Box::new(previous));
+    state.overlay = Overlay::PostSettings;
+    state.dirty = true;
+}
+
+pub(super) fn close_post_settings(state: &mut UiState) {
+    state.overlay = state
+        .post_settings_return
+        .take()
+        .map(|overlay| *overlay)
+        .unwrap_or(Overlay::None);
+    state.dirty = true;
+}
+
+pub(super) fn enable_auto_post(config: &Config, state: &mut UiState) {
+    if !config.posting_allowed() {
+        state.status =
+            "Auto-post is unavailable in demo, screenshot, record or benchmark mode.".to_string();
+        state.dirty = true;
+        return;
+    }
+    let host = consent_host(config, state);
+    state.auto_post_session_off = false;
+    state.posting_settings.enable(&host, config.transport);
+    if persist_posting_settings(config, state) {
+        state.status = format!(
+            "Auto-post enabled for {host}. Each completed judgment posts after submit; switch off in Auto-post settings [A]."
+        );
+    }
+    state.dirty = true;
+}
+
+pub(super) fn disable_auto_post(config: &Config, state: &mut UiState) {
+    state.auto_post_session_off = true;
+    state.posting_settings.disable();
+    if persist_posting_settings(config, state) {
+        state.status = "Auto-post disabled; queued comments will not be sent.".to_string();
+    }
+    state.dirty = true;
+}
+
+pub(super) fn confirm_post(config: &Config, state: &mut UiState) {
+    if !config.posting_allowed() {
         state.status = "Posting disabled in demo or screenshot mode.".to_string();
         state.dirty = true;
         return;
@@ -64,10 +192,79 @@ pub(super) fn confirm_post(config: &Config, state: &mut UiState) {
         player: config.player.clone(),
         text,
         existing_id,
+        transport: effective_post_transport(config, state),
     });
     state.post_in_flight = true;
     state.status = format!("Posting comment to {host}...");
     state.dirty = true;
+}
+
+fn enqueue_auto_post(
+    config: &Config,
+    state: &mut UiState,
+    judgment: &Judgment,
+    comment: &str,
+    now: u64,
+) {
+    let Some(host) = effective_auto_host(config, state) else {
+        return;
+    };
+    let existing_id = state
+        .comment_ids
+        .get(&host, &judgment.player, judgment.job_id);
+    state.outbox.enqueue(
+        &host,
+        &judgment.player,
+        judgment.job_id,
+        comment,
+        existing_id,
+        now,
+    );
+    let saved = persist_outbox(config, state);
+    queue_next_auto_post(config, state, now);
+    if saved && !state.status.starts_with("Could not save posting outbox") {
+        state.status = format!("Auto-post queued for job #{} to {host}.", judgment.job_id);
+    }
+    state.dirty = true;
+}
+
+pub fn queue_next_auto_post(config: &Config, state: &mut UiState, now: u64) -> bool {
+    if state.post_in_flight || state.pending_post.is_some() {
+        return false;
+    }
+    let Some(host) = effective_auto_host(config, state) else {
+        return false;
+    };
+    let Some(entry) = state
+        .outbox
+        .due(&host, now, DEFAULT_POST_INTERVAL_SECONDS)
+        .cloned()
+    else {
+        return false;
+    };
+    let existing_id = state
+        .comment_ids
+        .get(&entry.host, &entry.player, entry.job_id)
+        .or(entry.existing_id);
+    state.outbox.mark_dispatched(now);
+    let saved = persist_outbox(config, state);
+    state.pending_post = Some(PostRequest {
+        host: entry.host.clone(),
+        job_id: entry.job_id,
+        player: entry.player.clone(),
+        text: entry.text.clone(),
+        existing_id,
+        transport: effective_post_transport(config, state),
+    });
+    state.post_in_flight = true;
+    if saved && !state.status.starts_with("Auto-post queued") {
+        state.status = format!(
+            "Auto-post queued for job #{} to {}.",
+            entry.job_id, entry.host
+        );
+    }
+    state.dirty = true;
+    true
 }
 
 pub fn apply_post_result(
@@ -76,6 +273,9 @@ pub fn apply_post_result(
     state: &mut UiState,
 ) -> Option<CopyRequest> {
     state.post_in_flight = false;
+    let was_auto = state
+        .outbox
+        .contains(&finished.host, &finished.player, finished.job_id);
     match finished.result {
         PostResult::Posted { id, updated } => {
             state
@@ -94,25 +294,78 @@ pub fn apply_post_result(
                     save_note = " (comment id sidecar unreadable; not overwritten)".to_string();
                 }
             }
-            state.status = format!(
-                "{} comment {id} on {}{save_note}",
-                if updated { "Updated" } else { "Posted" },
-                finished.host
-            );
+            if was_auto {
+                state
+                    .outbox
+                    .remove(&finished.host, &finished.player, finished.job_id);
+                let outbox_saved = persist_outbox(config, state);
+                let outbox_note = if outbox_saved {
+                    String::new()
+                } else {
+                    " (could not save posting outbox)".to_string()
+                };
+                state.status = format!(
+                    "Auto-post posted comment {id} on {} for job #{} ({}).{save_note}{outbox_note} Undo: edit or delete it on the job page; press C to copy the comment and open the page.",
+                    finished.host,
+                    finished.job_id,
+                    if updated { "updated existing" } else { "new" }
+                );
+            } else {
+                state.status = format!(
+                    "{} comment {id} on {}{save_note}",
+                    if updated { "Updated" } else { "Posted" },
+                    finished.host
+                );
+            }
             None
         }
         PostResult::MissingCredentials => {
-            state.status = format!(
-                "No API credentials for {} in client.conf; copied comment and opened job page.",
-                finished.host
-            );
+            if was_auto {
+                state
+                    .outbox
+                    .remove(&finished.host, &finished.player, finished.job_id);
+                let _ = persist_outbox(config, state);
+                state.status = format!(
+                    "Auto-post failed: no API credentials for {}; copied comment and opened job page.",
+                    finished.host
+                );
+            } else {
+                state.status = format!(
+                    "No API credentials for {} in client.conf; copied comment and opened job page.",
+                    finished.host
+                );
+            }
             Some(CopyRequest {
                 text: finished.comment,
                 url: finished.url,
             })
         }
         PostResult::Failed(message) => {
-            state.status = format!("Posting failed: {message}");
+            if was_auto {
+                let now = unix_now();
+                let entry = state.outbox.record_failure(
+                    &finished.host,
+                    &finished.player,
+                    finished.job_id,
+                    &message,
+                    now,
+                );
+                let saved = persist_outbox(config, state);
+                if let Some(entry) = entry {
+                    let delay = entry.next_attempt_at.saturating_sub(now);
+                    state.status = format!(
+                        "Auto-post failed: {message} (attempt {}, retrying in {delay}s). Press C to copy the comment and open the job page.",
+                        entry.attempts
+                    );
+                } else {
+                    state.status = format!("Auto-post failed: {message}");
+                }
+                if !saved {
+                    state.status.push_str(" (could not save posting outbox)");
+                }
+            } else {
+                state.status = format!("Posting failed: {message}");
+            }
             None
         }
     }
@@ -176,6 +429,9 @@ pub(super) fn submit_rating(config: &Config, state: &mut UiState) {
     state.local_judgments.push(judgment.clone());
     update_progression(config, state, true);
     let comment = render_judgment_comment(&judgment);
+    if effective_auto_host(config, state).is_some() {
+        enqueue_auto_post(config, state, &judgment, &comment, unix_now());
+    }
     if let Some(judge) = judge_mut(state) {
         judge.rating.note_editing = false;
         judge.error = None;

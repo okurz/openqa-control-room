@@ -792,6 +792,395 @@ fn imports_leaderboard_comparison_dossier_and_refresh_requests() {
 }
 
 #[test]
+fn auto_post_is_off_by_default_and_queues_after_submit_when_enabled() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+
+    let default_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let default_config = Config::from_args(&default_args, "alice".to_string());
+    let mut default_state = state_with_inspect();
+    initialize_state(&default_config, &jobs, &mut default_state);
+    finish_judging(&jobs, &default_config, &mut default_state, &tasks);
+    assert_eq!(effective_auto_host(&default_config, &default_state), None);
+    assert!(default_state.pending_post.is_none());
+    assert!(default_state.outbox.entries.is_empty());
+    assert!(!default_state.status.contains("Auto-post"));
+
+    let auto_path = dir.path().join("auto-judgments.jsonl");
+    let auto_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        auto_path.to_str().unwrap_or("auto-judgments.jsonl"),
+        "--player",
+        "alice",
+        "--auto-post",
+        "http://localhost:9999/",
+        "--transport",
+        "builtin",
+    ])
+    .expect("args");
+    let auto_config = Config::from_args(&auto_args, "alice".to_string());
+    assert_eq!(
+        auto_config.auto_post_host.as_deref(),
+        Some("http://localhost:9999/")
+    );
+    assert_eq!(
+        auto_config.transport,
+        Some(ocr_core::PostTransport::Builtin)
+    );
+    let mut state = state_with_inspect();
+    initialize_state(&auto_config, &jobs, &mut state);
+    state
+        .comment_ids
+        .set("http://localhost:9999", "alice", 42, 77);
+    finish_judging(&jobs, &auto_config, &mut state, &tasks);
+    let comment = judge(&state)
+        .complete
+        .as_ref()
+        .expect("complete")
+        .comment
+        .clone();
+    assert_eq!(
+        effective_auto_host(&auto_config, &state).as_deref(),
+        Some("http://localhost:9999")
+    );
+    assert_eq!(state.outbox.entries.len(), 1);
+    assert_eq!(state.outbox.entries[0].job_id, 42);
+    assert_eq!(state.outbox.entries[0].text, comment);
+    assert_eq!(state.outbox.entries[0].existing_id, Some(77));
+    let request = state.pending_post.as_ref().expect("auto post request");
+    assert_eq!(request.host, "http://localhost:9999");
+    assert_eq!(request.job_id, 42);
+    assert_eq!(request.player, "alice");
+    assert_eq!(request.text, comment);
+    assert_eq!(request.existing_id, Some(77));
+    assert_eq!(request.transport, ocr_core::PostTransport::Builtin);
+    assert!(state.post_in_flight);
+    assert!(state.status.contains("Auto-post queued"));
+    assert!(outbox_path(&auto_path).is_file());
+
+    let finished = PostFinished {
+        host: "http://localhost:9999".to_string(),
+        player: "alice".to_string(),
+        job_id: 42,
+        comment: comment.clone(),
+        url: "https://example.test/tests/42".to_string(),
+        result: PostResult::Posted {
+            id: 88,
+            updated: true,
+        },
+    };
+    assert!(apply_post_result(finished, &auto_config, &mut state).is_none());
+    assert!(!state.post_in_flight);
+    assert!(state.outbox.entries.is_empty());
+    assert_eq!(
+        state.comment_ids.get("http://localhost:9999", "alice", 42),
+        Some(88)
+    );
+    assert!(state.status.contains("Auto-post posted"));
+    assert!(state.status.contains("updated existing"));
+    assert!(state.status.contains("Undo:"));
+}
+
+#[test]
+fn auto_post_retries_failures_with_backoff_and_never_duplicates() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut state);
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    let comment = state
+        .pending_post
+        .as_ref()
+        .expect("queued post")
+        .text
+        .clone();
+    state.pending_post = None;
+    state.post_in_flight = false;
+    let now = ocr_core::unix_now();
+    let failed = PostFinished {
+        host: "http://localhost:9999".to_string(),
+        player: "alice".to_string(),
+        job_id: 42,
+        comment,
+        url: "https://example.test/tests/42".to_string(),
+        result: PostResult::Failed("connection refused".to_string()),
+    };
+    assert!(apply_post_result(failed, &config, &mut state).is_none());
+    assert!(!state.post_in_flight);
+    assert_eq!(state.outbox.entries.len(), 1);
+    let entry = &state.outbox.entries[0];
+    assert_eq!(entry.attempts, 1);
+    assert!(entry.next_attempt_at >= now + ocr_core::OUTBOX_BACKOFF_BASE_SECONDS);
+    let retry_at = entry.next_attempt_at;
+    assert!(state.status.contains("Auto-post failed"));
+    assert!(state.status.contains("retrying"));
+
+    assert!(!queue_next_auto_post(&config, &mut state, now));
+    assert!(state.pending_post.is_none());
+    assert!(queue_next_auto_post(&config, &mut state, retry_at));
+    assert!(state.pending_post.is_some());
+    assert!(state.post_in_flight);
+    assert_eq!(state.outbox.entries.len(), 1);
+    assert!(!queue_next_auto_post(&config, &mut state, retry_at + 100));
+    let posted = PostFinished {
+        host: "http://localhost:9999".to_string(),
+        player: "alice".to_string(),
+        job_id: 42,
+        comment: "comment".to_string(),
+        url: "https://example.test/tests/42".to_string(),
+        result: PostResult::Posted {
+            id: 99,
+            updated: false,
+        },
+    };
+    assert!(apply_post_result(posted, &config, &mut state).is_none());
+    assert!(state.outbox.entries.is_empty());
+    assert!(state.status.contains("Auto-post posted comment 99"));
+    assert!(state.status.contains("Undo:"));
+}
+
+#[test]
+fn auto_post_missing_credentials_falls_back_and_clears_outbox() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut state);
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    state.pending_post = None;
+    state.post_in_flight = false;
+    let fallback = apply_post_result(
+        PostFinished {
+            host: "http://localhost:9999".to_string(),
+            player: "alice".to_string(),
+            job_id: 42,
+            comment: "comment".to_string(),
+            url: "https://example.test/tests/42".to_string(),
+            result: PostResult::MissingCredentials,
+        },
+        &config,
+        &mut state,
+    )
+    .expect("clipboard fallback");
+    assert_eq!(fallback.text, "comment");
+    assert!(state.outbox.entries.is_empty());
+    assert!(state.status.contains("Auto-post failed"));
+    assert!(state.status.contains("no API credentials"));
+}
+
+#[test]
+fn consent_settings_persist_toggle_and_require_consent_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test/",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert_eq!(effective_auto_host(&config, &state), None);
+    assert_eq!(consent_host(&config, &state), "https://example.test");
+    handle_action(
+        UiAction::OpenPostSettings,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert!(matches!(state.overlay, Overlay::PostSettings));
+    handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+    assert!(matches!(state.overlay, Overlay::None));
+    handle_action(
+        UiAction::OpenPostSettings,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(UiAction::EnableAutoPost, &jobs, &config, &mut state, &tasks);
+    assert_eq!(
+        effective_auto_host(&config, &state).as_deref(),
+        Some("https://example.test")
+    );
+    assert!(state.posting_settings.enabled);
+    assert_eq!(
+        state.posting_settings.consented_host.as_deref(),
+        Some("https://example.test")
+    );
+    assert!(state.status.contains("Auto-post enabled"));
+    let settings_sidecar = posting_settings_path(&path);
+    assert!(settings_sidecar.is_file());
+    let saved = PostingSettings::load(&settings_sidecar).expect("saved settings");
+    assert!(saved.enabled);
+    assert_eq!(saved.effective_enabled_host(), Some("https://example.test"));
+    handle_action(
+        UiAction::DisableAutoPost,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert_eq!(effective_auto_host(&config, &state), None);
+    assert!(state.auto_post_session_off);
+    assert!(state.status.contains("Auto-post disabled"));
+    assert!(!PostingSettings::load(&settings_sidecar).unwrap().enabled);
+
+    let mut reloaded = UiState::default();
+    initialize_state(&config, &jobs, &mut reloaded);
+    assert_eq!(effective_auto_host(&config, &reloaded), None);
+    fs::write(
+        &settings_sidecar,
+        r#"{"enabled":true,"host":"https://example.test","consented_host":"https://example.test","consent_version":0}"#,
+    )
+    .expect("write unconsented settings");
+    initialize_state(&config, &jobs, &mut reloaded);
+    assert!(reloaded.posting_settings.enabled);
+    assert_eq!(effective_auto_host(&config, &reloaded), None);
+
+    let mut imported = test_judgment(42, "bob", Cause::Test);
+    imported.player = "bob".to_string();
+    let import_path = dir.path().join("imported.jsonl");
+    ocr_core::append_judgment(&import_path, &imported).expect("import");
+    let import_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--import",
+        import_path.to_str().unwrap_or("imported.jsonl"),
+    ])
+    .expect("args");
+    let import_config = Config::from_args(&import_args, "alice".to_string());
+    let mut import_state = UiState::default();
+    initialize_state(&import_config, &jobs, &mut import_state);
+    assert_eq!(effective_auto_host(&import_config, &import_state), None);
+    assert!(import_state.pending_post.is_none());
+}
+
+#[test]
+fn demo_benchmark_and_skip_modes_never_post() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--demo",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let demo = Config::from_args(&args, "alice".to_string());
+    assert!(!demo.posting_allowed());
+    let mut state = state_with_inspect();
+    initialize_state(&demo, &jobs, &mut state);
+    assert_eq!(effective_auto_host(&demo, &state), None);
+    handle_action(UiAction::EnableAutoPost, &jobs, &demo, &mut state, &tasks);
+    assert!(!state.posting_settings.enabled);
+    assert!(state.status.contains("unavailable"));
+    finish_judging(&jobs, &demo, &mut state, &tasks);
+    assert!(state.pending_post.is_none());
+    assert!(state.outbox.entries.is_empty());
+
+    fs::write(
+        posting_settings_path(&path),
+        r#"{"enabled":true,"host":"http://localhost:9999","consented_host":"http://localhost:9999","consent_version":1}"#,
+    )
+    .expect("write settings");
+    let benchmark_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--benchmark",
+        "0.5",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let benchmark = Config::from_args(&benchmark_args, "alice".to_string());
+    assert!(!benchmark.posting_allowed());
+    let mut bench_state = state_with_inspect();
+    initialize_state(&benchmark, &jobs, &mut bench_state);
+    assert!(!bench_state.posting_settings.enabled);
+    assert_eq!(effective_auto_host(&benchmark, &bench_state), None);
+
+    let auto_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let auto_config = Config::from_args(&auto_args, "alice".to_string());
+    let mut skip_state = state_with_inspect();
+    initialize_state(&auto_config, &jobs, &mut skip_state);
+    handle_action(
+        UiAction::StartJudging,
+        &jobs,
+        &auto_config,
+        &mut skip_state,
+        &tasks,
+    );
+    handle_action(UiAction::Skip, &jobs, &auto_config, &mut skip_state, &tasks);
+    assert!(skip_state.pending_post.is_none());
+    assert!(skip_state.outbox.entries.is_empty());
+}
+
+#[test]
 fn reports_fetch_hint_when_no_snapshots_can_be_loaded() {
     let config = demo_config();
     let jobs = Jobs::default();

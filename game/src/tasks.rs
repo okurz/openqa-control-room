@@ -5,12 +5,16 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bevy::prelude::*;
 use ocr_core::{
-    ApiCredentials, Error, JobComment, OpenQaClient, published_judgments_from_comments,
+    ApiCredentials, Error, JobComment, OpenQaClient, PostOptions, PostTransport, Poster,
+    published_judgments_from_comments, unix_now,
 };
 
 use crate::cli::Config;
 use crate::model::post_host_configured;
-use crate::state::{CopyRequest, UiState, apply_post_result, update_progression};
+use crate::state::{
+    CopyRequest, UiState, apply_post_result, effective_auto_host, queue_next_auto_post,
+    update_progression,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostRequest {
@@ -19,6 +23,7 @@ pub struct PostRequest {
     pub player: String,
     pub text: String,
     pub existing_id: Option<u64>,
+    pub transport: PostTransport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,21 +171,14 @@ impl TaskQueue {
     pub fn post_comment(&self, request: PostRequest, url: String) {
         let sender = self.sender.clone();
         std::thread::spawn(move || {
-            let result = match ApiCredentials::from_default_config(&request.host) {
-                Ok(credentials) => {
-                    let client = OpenQaClient::new(&request.host)
-                        .map(|client| client.with_credentials(credentials));
-                    match client {
-                        Ok(client) => match client.upsert_comment(
-                            request.job_id,
-                            &request.text,
-                            request.existing_id,
-                        ) {
-                            Ok(posted) => PostResult::Posted {
-                                id: posted.id,
-                                updated: posted.updated,
-                            },
-                            Err(error) => classify_error(error),
+            let result = match PostOptions::for_host(&request.host) {
+                Ok(mut options) => {
+                    options.transport = Some(request.transport);
+                    let poster = Poster::new(options);
+                    match poster.post_text(request.job_id, &request.text, request.existing_id) {
+                        Ok(posted) => PostResult::Posted {
+                            id: posted.id,
+                            updated: posted.updated,
                         },
                         Err(error) => classify_error(error),
                     }
@@ -276,15 +274,11 @@ pub fn dispatch_requests(tasks: Res<TaskQueue>, config: Res<Config>, mut state: 
         }
         state.dirty = true;
     }
+    if state.pending_post.is_none() && !state.post_in_flight {
+        queue_next_auto_post(&config, &mut state, unix_now());
+    }
     if let Some(post) = state.pending_post.take() {
-        let allowed = config.interactive
-            && config.persist
-            && config
-                .post_host
-                .as_deref()
-                .map(str::trim)
-                .is_some_and(|host| !host.is_empty() && host == post.host);
-        if allowed {
+        if post_dispatch_allowed(&config, &state, &post.host) {
             let url = crate::model::job_url(&config.host, post.job_id);
             tasks.post_comment(post, url);
         } else {
@@ -361,7 +355,24 @@ pub fn apply_comment_refresh(
 }
 
 pub fn ensure_post_available(config: &Config) -> bool {
-    config.persist && post_host_configured(config.post_host.as_deref())
+    config.posting_allowed() && post_host_configured(config.post_host.as_deref())
+}
+
+pub fn post_dispatch_allowed(config: &Config, state: &UiState, host: &str) -> bool {
+    if !config.interactive || !config.posting_allowed() {
+        return false;
+    }
+    let normalized = host.trim().trim_end_matches('/');
+    let manual_host = config
+        .post_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|candidate| !candidate.is_empty());
+    let manual_matches =
+        manual_host.is_some_and(|candidate| candidate.trim_end_matches('/') == normalized);
+    let auto_matches = effective_auto_host(config, state)
+        .is_some_and(|candidate| candidate.trim_end_matches('/') == normalized);
+    manual_matches || auto_matches
 }
 
 #[cfg(test)]
@@ -388,6 +399,7 @@ mod tests {
                     player: "alice".to_string(),
                     text: "comment".to_string(),
                     existing_id: None,
+                    transport: PostTransport::Builtin,
                 }),
                 post_in_flight: true,
                 ..UiState::default()
@@ -471,6 +483,34 @@ mod tests {
         assert!(state.status.contains("warnings"));
         assert!(state.status.contains("network down"));
         assert!(!state.comments_refresh_in_flight);
+    }
+
+    #[test]
+    fn post_dispatch_allows_only_configured_manual_or_auto_hosts() {
+        let mut args = Args::try_parse_from([
+            "control-room-game",
+            "--post-host",
+            "http://manual.test/",
+            "--auto-post",
+            "http://auto.test/",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let state = UiState::default();
+        assert!(post_dispatch_allowed(&config, &state, "http://manual.test"));
+        assert!(post_dispatch_allowed(&config, &state, "http://auto.test"));
+        assert!(!post_dispatch_allowed(&config, &state, "http://other.test"));
+        args.demo = true;
+        let demo = Config::from_args(&args, "alice".to_string());
+        assert!(!post_dispatch_allowed(&demo, &state, "http://auto.test"));
+        args.demo = false;
+        args.benchmark = Some(0.5);
+        let benchmark = Config::from_args(&args, "alice".to_string());
+        assert!(!post_dispatch_allowed(
+            &benchmark,
+            &state,
+            "http://auto.test"
+        ));
     }
 
     #[test]
