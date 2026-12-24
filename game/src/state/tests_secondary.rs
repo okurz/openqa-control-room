@@ -1,0 +1,358 @@
+use super::test_support::*;
+use super::*;
+use crate::cli::Args;
+use clap::Parser;
+use ocr_core::{
+    Cause, CauseRating, Evidence, EvidenceMark, MissingReason, Phase, ReasonRating, Severity,
+};
+
+#[test]
+fn posting_requires_post_host_and_explicit_confirmation() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let no_host = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    finish_judging(&jobs, &no_host, &mut state, &tasks);
+    handle_action(UiAction::RequestPost, &jobs, &no_host, &mut state, &tasks);
+    assert!(
+        !judge(&state)
+            .complete
+            .as_ref()
+            .expect("complete")
+            .send_confirm
+    );
+    handle_action(UiAction::ConfirmPost, &jobs, &no_host, &mut state, &tasks);
+    assert!(state.pending_post.is_none());
+    assert!(!state.post_in_flight);
+    assert!(state.status.contains("--post-host"));
+
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--post-host",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let with_host = Config::from_args(&args, "alice".to_string());
+    handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+    assert!(state.pending_post.is_none());
+    assert!(state.status.contains("confirmation"));
+    handle_action(UiAction::RequestPost, &jobs, &with_host, &mut state, &tasks);
+    assert!(
+        judge(&state)
+            .complete
+            .as_ref()
+            .expect("complete")
+            .send_confirm
+    );
+    handle_action(UiAction::CancelPost, &jobs, &with_host, &mut state, &tasks);
+    handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+    assert!(state.pending_post.is_none());
+    handle_action(UiAction::RequestPost, &jobs, &with_host, &mut state, &tasks);
+    handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+    assert!(state.pending_post.is_some());
+    assert!(state.post_in_flight);
+
+    state.pending_post = None;
+    state.post_in_flight = false;
+    let mut demo = with_host.clone();
+    demo.persist = false;
+    handle_action(UiAction::RequestPost, &jobs, &demo, &mut state, &tasks);
+    assert!(
+        !judge(&state)
+            .complete
+            .as_ref()
+            .expect("complete")
+            .send_confirm
+    );
+    handle_action(UiAction::ConfirmPost, &jobs, &demo, &mut state, &tasks);
+    assert!(state.pending_post.is_none());
+    assert!(state.status.contains("demo or screenshot"));
+}
+
+#[test]
+fn revealed_progress_persists_and_resumes_rating() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let mut state = state_with_inspect();
+    handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+    for _ in 0..3 {
+        handle_action(
+            UiAction::AnswerQuestion(false),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+    }
+    handle_action(
+        UiAction::ChooseMissing(MissingReason::Unknown),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::ChooseSeverity(Severity::NonCritical),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(UiAction::Reveal, &jobs, &config, &mut state, &tasks);
+    let progress_path = progress_sidecar_path(&path);
+    assert!(progress_path.exists());
+    assert_eq!(
+        ProgressStore::load(&progress_path)
+            .expect("progress")
+            .get("alice", 42),
+        Some(&JobProgress {
+            job_id: 42,
+            player: "alice".to_string(),
+            blind_cause: Cause::Test,
+            evidence: Evidence::Insufficient,
+            evidence_mark: None,
+            missing_reason: Some(MissingReason::Unknown),
+            severity: Severity::NonCritical,
+            screenshot: 0,
+            show_needle: false,
+            log_source: 0,
+            rating: RatingDraft::default(),
+        })
+    );
+    handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+    assert!(matches!(state.overlay, Overlay::Inspect(_)));
+    handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+    assert_eq!(*judge(&state).session.phase(), Phase::Rating);
+    assert!(judge(&state).revealed.is_some());
+    handle_action(UiAction::Skip, &jobs, &config, &mut state, &tasks);
+    assert!(matches!(state.overlay, Overlay::Judge(_)));
+    assert!(judge(&state).error.is_some());
+    assert_eq!(*judge(&state).session.phase(), Phase::Rating);
+
+    let mut restarted = state_with_inspect();
+    initialize_state(&config, &jobs, &mut restarted);
+    handle_action(
+        UiAction::StartJudging,
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    assert_eq!(*judge(&restarted).session.phase(), Phase::Rating);
+    assert!(judge(&restarted).revealed.is_some());
+    handle_action(
+        UiAction::ChooseCause(CauseChoice::AgreeWithLlm),
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    handle_action(
+        UiAction::ToggleBisect,
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    handle_action(
+        UiAction::ToggleRestart,
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    handle_action(
+        UiAction::CycleReasons,
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    handle_action(
+        UiAction::SubmitRating,
+        &jobs,
+        &config,
+        &mut restarted,
+        &tasks,
+    );
+    assert!(judge(&restarted).complete.is_some());
+    assert!(
+        ProgressStore::load(&progress_path)
+            .expect("progress")
+            .get("alice", 42)
+            .is_none()
+    );
+}
+
+#[test]
+fn log_evidence_marks_use_original_file_lines_or_mark_excerpt_relative() {
+    let jobs = sample_jobs();
+    let config = demo_config();
+    let tasks = TaskQueue::default();
+    let mut state = state_with_inspect();
+    handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+    handle_action(
+        UiAction::AnswerQuestion(true),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::SelectLogLine(1),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::SelectLogLine(2),
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert!(matches!(
+        judge(&state).pending_mark,
+        Some(EvidenceMark::LogLineRange {
+            ref file,
+            start_line: 1,
+            end_line: 2,
+        }) if file == "autoinst-log.txt"
+    ));
+
+    let mut old_jobs = sample_jobs();
+    if let Some(source) = old_jobs.items[0].log_sources.first_mut() {
+        source.start_line = None;
+        source.file = "autoinst-log.txt".to_string();
+    }
+    let mut old_state = state_with_inspect();
+    handle_action(
+        UiAction::StartJudging,
+        &old_jobs,
+        &config,
+        &mut old_state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::AnswerQuestion(true),
+        &old_jobs,
+        &config,
+        &mut old_state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::SelectLogLine(1),
+        &old_jobs,
+        &config,
+        &mut old_state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::SelectLogLine(2),
+        &old_jobs,
+        &config,
+        &mut old_state,
+        &tasks,
+    );
+    assert!(matches!(
+        judge(&old_state).pending_mark,
+        Some(EvidenceMark::LogLineRange {
+            ref file,
+            start_line: 1,
+            end_line: 2,
+        }) if file == "excerpt:autoinst-log.txt"
+    ));
+}
+
+#[test]
+fn corrupt_judgment_and_comment_sidecar_keep_good_data_and_warn() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let sidecar = comments_sidecar_path(&path);
+    let judgment = Judgment {
+        job_id: 42,
+        test_name: "jeos".to_string(),
+        player: "alice".to_string(),
+        definitions_version: "1".to_string(),
+        blind_cause: Cause::Product,
+        cause: Cause::Product,
+        evidence: Evidence::Decisive,
+        evidence_mark: Some(EvidenceMark::LogLineRange {
+            file: "autoinst-log.txt".to_string(),
+            start_line: 1,
+            end_line: 1,
+        }),
+        missing_reason: None,
+        severity: Severity::Critical,
+        cause_rating: CauseRating::DisagreeKeep,
+        bisect: GateRating::Right,
+        restart: GateRating::Right,
+        reasons: ReasonRating::Grounded,
+        note: None,
+    };
+    ocr_core::append_judgment(&path, &judgment).expect("append");
+    let mut text = fs::read_to_string(&path).expect("read");
+    text.push_str("not json\n");
+    fs::write(&path, text).expect("write");
+    fs::write(&sidecar, "{broken").expect("write sidecar");
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let jobs = sample_jobs();
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert_eq!(state.outcomes, vec![MachineOutcome::Alarm]);
+    assert!(state.status.contains("skipped corrupt judgment"));
+    assert!(state.status.contains("comment id sidecar"));
+    assert!(!state.comment_ids_writable);
+    let fallback = apply_post_result(
+        PostFinished {
+            host: "http://localhost:9999".to_string(),
+            player: "alice".to_string(),
+            job_id: 42,
+            comment: "comment".to_string(),
+            url: "https://example.test/tests/42".to_string(),
+            result: PostResult::Posted {
+                id: 99,
+                updated: false,
+            },
+        },
+        &config,
+        &mut state,
+    );
+    assert!(fallback.is_none());
+    assert_eq!(fs::read_to_string(&sidecar).unwrap(), "{broken");
+    assert!(state.status.contains("not overwritten"));
+}

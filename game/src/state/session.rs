@@ -1,0 +1,296 @@
+use super::*;
+
+pub(super) fn initial_screenshot(job_data: &JobData) -> usize {
+    failing_screenshot_index(&job_data.snapshot).unwrap_or(0)
+}
+
+pub(super) fn new_session(config: &Config, job_data: &JobData) -> JudgmentSession {
+    let snapshot = &job_data.snapshot;
+    let test_name = snapshot
+        .test
+        .clone()
+        .unwrap_or_else(|| snapshot.name.clone());
+    JudgmentSession::new(
+        snapshot.job_id,
+        test_name,
+        config.player.clone(),
+        snapshot.llm_comment.clone(),
+    )
+}
+
+pub(super) fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        return;
+    };
+    let job = inspect.job;
+    let screenshot = inspect.screenshot;
+    let show_needle = inspect.show_needle;
+    let log_source = inspect.log_source;
+    if state.outcomes.get(job).copied() != Some(MachineOutcome::Fire) {
+        state.status = "This job is already judged by you.".to_string();
+        state.dirty = true;
+        return;
+    }
+    let Some(job_data) = jobs.get(job) else {
+        return;
+    };
+    if let Some(progress) = state
+        .progress
+        .get(&config.player, job_data.snapshot.job_id)
+        .cloned()
+    {
+        match resume_judging(config, job, job_data, progress) {
+            Ok(judge) => {
+                state.overlay = Overlay::Judge(judge);
+                state.status = "Resumed revealed judgment at rating.".to_string();
+            }
+            Err(error) => {
+                state.status = format!(
+                    "You already revealed this job but progress could not be restored: {error}"
+                );
+            }
+        }
+        state.dirty = true;
+        return;
+    }
+    let session = new_session(config, job_data);
+    state.overlay = Overlay::Judge(JudgeState::new(
+        job,
+        session,
+        screenshot,
+        show_needle,
+        log_source,
+    ));
+    state.status.clear();
+    state.dirty = true;
+}
+
+pub(super) fn resume_judging(
+    config: &Config,
+    job: usize,
+    job_data: &JobData,
+    progress: JobProgress,
+) -> Result<JudgeState, String> {
+    let mut session = new_session(config, job_data);
+    if progress.evidence == Evidence::Insufficient {
+        for _ in 0..3 {
+            session.answer(false).map_err(|error| error.to_string())?;
+        }
+        let reason = progress
+            .missing_reason
+            .ok_or_else(|| "missing reason absent".to_string())?;
+        session
+            .choose_missing_reason(reason)
+            .map_err(|error| error.to_string())?;
+        session
+            .choose_severity(progress.severity)
+            .map_err(|error| error.to_string())?;
+    } else {
+        let cause_index = ocr_core::QUESTIONS
+            .iter()
+            .position(|question| question.cause == progress.blind_cause)
+            .ok_or_else(|| "unknown blind cause".to_string())?;
+        for index in 0..3 {
+            if index < cause_index {
+                session.answer(false).map_err(|error| error.to_string())?;
+            } else {
+                session.answer(true).map_err(|error| error.to_string())?;
+                break;
+            }
+        }
+        let mark = progress
+            .evidence_mark
+            .clone()
+            .ok_or_else(|| "evidence mark absent".to_string())?;
+        session
+            .mark_evidence(mark)
+            .map_err(|error| error.to_string())?;
+        session
+            .choose_severity(progress.severity)
+            .map_err(|error| error.to_string())?;
+    }
+    session.reveal().map_err(|error| error.to_string())?;
+    let mut judge = JudgeState::new(
+        job,
+        session,
+        progress.screenshot,
+        progress.show_needle,
+        progress.log_source,
+    );
+    judge.revealed = Some(job_data.snapshot.llm_comment.clone());
+    judge.rating = progress.rating;
+    Ok(judge)
+}
+
+pub(super) fn persist_progress(config: &Config, state: &mut UiState) {
+    if !config.persist {
+        return;
+    }
+    let path = progress_sidecar_path(&config.judgments_path);
+    if let Err(error) = state.progress.save(&path) {
+        state.status = format!("Could not save progress: {error}");
+    }
+}
+
+pub(super) fn skip_judging(jobs: &Jobs, state: &mut UiState) {
+    let Overlay::Judge(judge) = &mut state.overlay else {
+        return;
+    };
+    if judge.complete.is_some() {
+        return;
+    }
+    if judge.revealed.is_some() || *judge.session.phase() == Phase::Rating {
+        judge.error = Some(
+            "Cannot skip after reveal; finish the rating or close to resume later.".to_string(),
+        );
+        state.dirty = true;
+        return;
+    }
+    if let Err(error) = judge.session.skip() {
+        judge.error = Some(error.to_string());
+        state.dirty = true;
+        return;
+    }
+    let job = judge.job;
+    let screenshot = judge.screenshot;
+    let show_needle = judge.show_needle;
+    let log_source = judge.log_source;
+    let job_id = jobs.get(job).map(|job| job.snapshot.job_id).unwrap_or(0);
+    state.overlay = Overlay::Inspect(InspectState {
+        job,
+        screenshot,
+        show_needle,
+        log_source,
+    });
+    state.status = format!("Skipped job #{job_id}: no judgment recorded, fire remains.");
+    state.dirty = true;
+}
+
+pub(super) fn select_log_line(jobs: &Jobs, state: &mut UiState, index: u32) {
+    let (job, log_source) = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => (judge.job, judge.log_source),
+        _ => return,
+    };
+    let Some(job_data) = jobs.get(job) else {
+        return;
+    };
+    let source = job_data.log_sources.get(log_source).cloned();
+    let changed = with_judge(state, |judge| {
+        if *judge.session.phase() != Phase::MarkEvidence {
+            return;
+        }
+        if judge.log_anchor.is_none() {
+            judge.log_anchor = Some(index);
+            judge.log_focus = Some(index);
+        } else {
+            judge.log_focus = Some(index);
+        }
+        if let (Some(anchor), Some(focus)) = (judge.log_anchor, judge.log_focus) {
+            let (file, start_line, end_line) = match &source {
+                Some(source) => (
+                    source.mark_file(),
+                    source.original_line(anchor.saturating_sub(1) as usize),
+                    source.original_line(focus.saturating_sub(1) as usize),
+                ),
+                None => ("excerpt:autoinst-log.txt".to_string(), anchor, focus),
+            };
+            judge.pending_mark = Some(log_evidence_mark(&file, start_line, end_line));
+            judge.error = None;
+        }
+        judge.drag = None;
+    });
+    if changed {
+        state.dirty = true;
+    }
+}
+
+pub(super) fn confirm_evidence(state: &mut UiState) {
+    let mark = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => judge.pending_mark.clone(),
+        _ => None,
+    };
+    let Some(mark) = mark else {
+        if let Some(judge) = judge_mut(state) {
+            judge.error = Some("Select log lines or drag a screenshot region first.".to_string());
+            state.dirty = true;
+        }
+        return;
+    };
+    let result = {
+        let Some(judge) = judge_mut(state) else {
+            return;
+        };
+        judge.session.mark_evidence(mark)
+    };
+    if let Some(judge) = judge_mut(state) {
+        match result {
+            Ok(()) => {
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.drag = None;
+                judge.error = None;
+            }
+            Err(error) => judge.error = Some(error.to_string()),
+        }
+    }
+    state.dirty = true;
+}
+
+pub(super) fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
+    let (job, screenshot, drag) = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => {
+            (judge.job, judge.screenshot, judge.drag)
+        }
+        _ => return,
+    };
+    let Some(drag) = drag else {
+        return;
+    };
+    let node_size = if drag.size.0.abs() > 1.0 && drag.size.1.abs() > 1.0 {
+        drag.size
+    } else {
+        size
+    };
+    let end = if node_size.0.abs() > f32::EPSILON && node_size.1.abs() > f32::EPSILON {
+        (
+            drag.start.0 + drag.distance.0 / node_size.0,
+            drag.start.1 + drag.distance.1 / node_size.1,
+        )
+    } else {
+        drag.start
+    };
+    let mark = jobs.get(job).and_then(|job_data| {
+        let image = job_data.screenshots.get(screenshot)?;
+        letterbox_rect_f32(drag.start, end, node_size, image.size).map(|(x, y, width, height)| {
+            EvidenceMark::ScreenshotRegion {
+                screenshot: image.file.clone(),
+                x,
+                y,
+                width,
+                height,
+            }
+        })
+    });
+    let result = match (&mark, judge_mut(state)) {
+        (Some(mark), Some(judge)) => Some(judge.session.mark_evidence(mark.clone())),
+        _ => None,
+    };
+    if let Some(judge) = judge_mut(state) {
+        judge.drag = None;
+        match result {
+            Some(Ok(())) => {
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.error = None;
+            }
+            Some(Err(error)) => judge.error = Some(error.to_string()),
+            None => {
+                judge.error =
+                    Some("Drag a rectangle over the screenshot to mark evidence.".to_string())
+            }
+        }
+    }
+    state.dirty = true;
+}
