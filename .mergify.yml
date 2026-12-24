@@ -1,0 +1,61 @@
+---
+merge_protections_settings:
+  reporting_method: check-runs
+  post_comment: false
+  auto_merge_conditions:
+    - base = main
+    - or:
+        - "#approved-reviews-by >= 1"
+        - label = merge-fast
+        - author = dependabot[bot]
+
+merge_protections:
+  - name: require review and checks
+    if:
+      - base = main
+      - -label = merge-fast
+      - -author = dependabot[bot]
+    success_conditions:
+      - and: &common
+          - -label ~= ^acceptance-tests-needed|not-ready
+          # Ignore Mergify's own failures and pending checks; every other check must succeed
+          - "-check-failure ~= (?i)^(?!(?:@mergify/|mergify(?: .*)?$|rule:|summary$|merge protections$|configuration (?:changed|has been deleted)$))"
+          - "-check-pending ~= (?i)^(?!(?:@mergify/|mergify(?: .*)?$|rule:|summary$|merge protections$|configuration (?:changed|has been deleted)$))"
+          - "#check-skipped = 0"
+          - "#check-neutral = 0"
+          - "#check-stale = 0"
+          - "check-success ~= (?i)^(?!(?:@mergify/|mergify(?: .*)?$|rule:|summary$|merge protections$|configuration (?:changed|has been deleted)$))"
+          - linear-history
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"
+      - "#review-requested = 0"
+
+  - name: merge-fast
+    if:
+      - base = main
+      - label = merge-fast
+    success_conditions:
+      - and: *common
+
+  - name: dependabot dependency bump
+    if:
+      - base = main
+      - author = dependabot[bot]
+      - "#commits = 1"
+      # A commit pushed on top of the bot's own is a code change, not a bump
+      - -files ~= ^(?!(?:[^/]+/)*Cargo\.(?:lock|toml)|\.github/workflows/[^/]+\.ya?ml$).+
+    success_conditions:
+      - and: *common
+      - "#changes-requested-reviews-by = 0"
+
+  - name: dependabot other
+    if:
+      - base = main
+      - author = dependabot[bot]
+      - or:
+          - "#commits > 1"
+          - files ~= ^(?!(?:[^/]+/)*Cargo\.(?:lock|toml)|\.github/workflows/[^/]+\.ya?ml$).+
+    success_conditions:
+      - and: *common
+      - "#approved-reviews-by >= 1"
+      - "#changes-requested-reviews-by = 0"

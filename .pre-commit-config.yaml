@@ -1,0 +1,42 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v6.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: check-added-large-files
+        args: [--maxkb=2048]
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt --all --check
+        entry: cargo fmt --all --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: cargo-clippy
+        name: cargo clippy --locked --all-targets -- -D warnings
+        entry: cargo clippy --locked --all-targets -- -D warnings
+        language: system
+        types: [rust]
+        pass_filenames: false
+      - id: yamllint
+        name: yamllint
+        entry: yamllint
+        language: system
+        files: '\.ya?ml$'
+      - id: actionlint
+        name: actionlint
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.ya?ml$
+      - id: gitlint
+        name: gitlint
+        entry: gitlint
+        language: python
+        # Keep in sync with .github/workflows/ci.yml.
+        additional_dependencies: ["gitlint-core==0.19.1"]
+        args: [--staged, --msg-filename]
+        stages: [commit-msg]
