@@ -24,8 +24,8 @@ pub use judgment::{
 pub use snapshot::{
     AUTOINST_LOG_FILE, FailingModule, FetchOptions, FetchSummary, NeedleArea, NeedleCandidate,
     Snapshot, StepDetail, TimelineModule, compute_novelty, failure_excerpt, failure_excerpt_any,
-    fetch_snapshots, load_snapshot, load_snapshots, load_snapshots_lenient, sanitize_filename,
-    strip_ansi, tail_excerpt,
+    fetch_snapshots, load_snapshot, load_snapshots, load_snapshots_lenient, refresh_snapshots,
+    sanitize_filename, strip_ansi, tail_excerpt,
 };
 pub use taxonomy::{
     Cause, DEFINITIONS_VERSION, Evidence, MissingReason, Novelty, ProductDefect, QUESTIONS,

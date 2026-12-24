@@ -165,3 +165,35 @@ fn binary_reports_help_and_failures() {
     let failure = Command::new(binary).arg("unknown").output().unwrap();
     assert!(!failure.status.success());
 }
+
+#[test]
+fn fetch_refresh_scans_existing_snapshot_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().to_str().unwrap();
+    assert!(
+        run_cli(args(&[
+            "control-room",
+            "fetch",
+            "--host",
+            "http://127.0.0.1:1",
+            "--data",
+            data,
+            "--refresh",
+        ]))
+        .is_ok()
+    );
+    assert!(
+        run_cli(args(&[
+            "control-room",
+            "fetch",
+            "--host",
+            "http://127.0.0.1:1",
+            "--data",
+            data,
+            "--refresh",
+            "--job",
+            "7",
+        ]))
+        .is_ok()
+    );
+}

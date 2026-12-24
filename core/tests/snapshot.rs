@@ -957,6 +957,85 @@ fn stores_passed_module_timeline_full_log_and_unique_images() {
 }
 
 #[test]
+fn refresh_enriches_existing_snapshot_without_touching_other_files() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":10,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/10/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/10/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 10, "name": "j", "result": "failed",
+                "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": ["autoinst-log.txt"],
+                "testresults": [
+                    {"name": "mod", "result": "failed", "details": [
+                        {"num": 1, "result": "fail", "screenshot": "shot.png", "text_data": "boom"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/10/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/10/images/shot.png" => (200, vec![1], "image/png"),
+        "/tests/10/file/autoinst-log.txt" => {
+            (200, b"[step:t,mod,1] failed\n::: Test died\n".to_vec(), "text/plain")
+        }
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    let snapshot_path = dir.path().join("10/snapshot.json");
+    let mut snapshot = load_snapshot(&snapshot_path).unwrap();
+    snapshot.timeline.clear();
+    snapshot.autoinst_log_path = None;
+    fs::write(&snapshot_path, serde_json::to_string(&snapshot).unwrap()).unwrap();
+    fs::remove_file(dir.path().join("10/autoinst-log.txt")).unwrap();
+    let judgments = dir.path().join("judgments.jsonl");
+    fs::write(&judgments, "{\"keep\":true}\n").unwrap();
+    let sentinel = dir.path().join("10/keep.txt");
+    fs::write(&sentinel, "keep me").unwrap();
+    let old_image = dir.path().join("10/screenshots/old.png");
+    fs::write(&old_image, vec![9]).unwrap();
+    let stale_dir = dir.path().join("other");
+    fs::create_dir_all(&stale_dir).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(10)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    assert_eq!(summary.scanned, 1);
+    let refreshed = load_snapshot(&snapshot_path).unwrap();
+    assert_eq!(refreshed.timeline.len(), 1);
+    assert_eq!(refreshed.timeline[0].name, "mod");
+    assert_eq!(
+        refreshed.autoinst_log_path.as_deref(),
+        Some("autoinst-log.txt")
+    );
+    assert!(dir.path().join("10/autoinst-log.txt").is_file());
+    assert_eq!(fs::read_to_string(&judgments).unwrap(), "{\"keep\":true}\n");
+    assert_eq!(fs::read_to_string(&sentinel).unwrap(), "keep me");
+    assert!(old_image.is_file());
+    assert!(stale_dir.is_dir());
+    let all = refresh_snapshots(&client, dir.path(), None).unwrap();
+    assert_eq!(all.fetched, 1);
+    assert_eq!(all.scanned, 1);
+}
+
+#[test]
 fn handles_job_without_failing_modules() {
     let server = MockServer::start(|path| {
         match path {
@@ -1000,4 +1079,147 @@ fn handles_job_without_failing_modules() {
     assert!(snapshot.timeline.is_empty());
     assert!(snapshot.failing_modules.is_empty());
     assert_eq!(snapshot.autoinst_log_path, None);
+}
+
+fn old_snapshot(job_id: u64) -> Snapshot {
+    Snapshot {
+        job_id,
+        name: "old".to_string(),
+        test: None,
+        result: "failed".to_string(),
+        group: None,
+        group_id: None,
+        settings: BTreeMap::new(),
+        fetched_at: "old".to_string(),
+        novelty: Novelty::New,
+        llm_comment: ocr_core::LlmComment {
+            raw: "**LLM Investigation summary:** old".to_string(),
+            summary: "old".to_string(),
+            classification: None,
+            product_defect: None,
+            evidence: None,
+            severity: None,
+            novelty: None,
+            action: None,
+            bisect: None,
+            restart: None,
+        },
+        failing_modules: vec![],
+        screenshots: vec![],
+        needle_images: vec![],
+        serial_log_excerpt: None,
+        serial_log_file: None,
+        serial_log_start_line: None,
+        autoinst_log_path: None,
+        timeline: vec![],
+    }
+}
+
+fn write_old_snapshot(dir: &std::path::Path, job_id: u64) {
+    fs::create_dir_all(dir.join(job_id.to_string())).unwrap();
+    fs::write(
+        dir.join(job_id.to_string()).join("snapshot.json"),
+        serde_json::to_string(&old_snapshot(job_id)).unwrap(),
+    )
+    .unwrap();
+}
+
+fn refresh_server(
+    job_id: u64,
+    comments_status: u16,
+    comments_body: Vec<u8>,
+    details_status: u16,
+) -> MockServer {
+    MockServer::start(move |path| {
+        let comments = format!("/api/v1/jobs/{job_id}/comments");
+        let details = format!("/api/v1/jobs/{job_id}/details");
+        let history = format!("/api/v1/jobs/{job_id}/history?previous_limit=50&next_limit=0");
+        let image = format!("/tests/{job_id}/images/shot.png");
+        let log = format!("/tests/{job_id}/file/autoinst-log.txt");
+        if path == comments {
+            (comments_status, comments_body.clone(), "application/json")
+        } else if path == details {
+            if details_status == 200 {
+                (
+                    200,
+                    serde_json::json!({"job": {
+                        "id": job_id, "name": "j", "result": "failed",
+                        "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                        "logs": ["autoinst-log.txt"],
+                        "testresults": [
+                            {"name": "mod", "result": "failed", "details": [
+                                {"num": 1, "result": "fail", "screenshot": "shot.png"}
+                            ]}
+                        ]
+                    }})
+                    .to_string()
+                    .into_bytes(),
+                    "application/json",
+                )
+            } else {
+                (details_status, b"err".to_vec(), "text/plain")
+            }
+        } else if path == history {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        } else if path == image {
+            (200, vec![1], "image/png")
+        } else if path == log {
+            (
+                200,
+                b"[step:t,mod,1] failed\n::: Test died\n".to_vec(),
+                "text/plain",
+            )
+        } else {
+            panic!("unexpected {path}")
+        }
+    })
+}
+
+#[test]
+fn refresh_reports_missing_comments_errors_and_missing_data_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = refresh_server(30, 200, b"[]".to_vec(), 200);
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(30)).unwrap();
+    assert_eq!(summary.fetched, 0);
+    assert_eq!(summary.warnings.len(), 1);
+    assert!(summary.warnings[0].contains("no LLM investigation comment"));
+
+    let server = refresh_server(31, 500, b"err".to_vec(), 200);
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(31)).unwrap();
+    assert_eq!(summary.fetched, 0);
+    assert!(summary.warnings[0].contains("could not refresh job 31"));
+
+    let server = refresh_server(32, 200, b"[]".to_vec(), 500);
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(32)).unwrap();
+    assert_eq!(summary.fetched, 0);
+    assert!(summary.warnings[0].contains("could not refresh job 32"));
+
+    let missing = dir.path().join("missing");
+    let summary = refresh_snapshots(&client, &missing, None).unwrap();
+    assert_eq!(summary.fetched, 0);
+    assert_eq!(summary.scanned, 0);
+}
+
+#[test]
+fn refresh_uses_existing_comment_when_endpoint_empty_or_failing() {
+    let dir = tempfile::tempdir().unwrap();
+    write_old_snapshot(dir.path(), 40);
+    let server = refresh_server(40, 200, b"[]".to_vec(), 200);
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(40)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    assert!(summary.warnings.is_empty());
+    let refreshed = load_snapshot(&dir.path().join("40/snapshot.json")).unwrap();
+    assert_eq!(refreshed.timeline.len(), 1);
+
+    write_old_snapshot(dir.path(), 41);
+    let server = refresh_server(41, 500, b"err".to_vec(), 200);
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let summary = refresh_snapshots(&client, dir.path(), Some(41)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    assert_eq!(summary.warnings.len(), 1);
+    assert!(summary.warnings[0].contains("kept existing comment"));
 }

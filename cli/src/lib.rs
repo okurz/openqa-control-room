@@ -1,10 +1,10 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use ocr_core::{
-    AuditedDataset, Error, FetchOptions, OpenQaClient, export_agreed_judgments, fetch_snapshots,
-    load_judgments,
+    ApiCredentials, AuditedDataset, Error, FetchOptions, OpenQaClient, export_agreed_judgments,
+    fetch_snapshots, load_judgments, refresh_snapshots,
 };
 
 #[derive(Debug, Parser)]
@@ -34,6 +34,10 @@ pub struct FetchArgs {
     pub limit: usize,
     #[arg(long)]
     pub group: Option<u64>,
+    #[arg(long)]
+    pub refresh: bool,
+    #[arg(long)]
+    pub job: Option<u64>,
 }
 
 #[derive(Debug, Args)]
@@ -55,14 +59,31 @@ fn run_command(command: Command) -> Result<(), Error> {
     }
 }
 
+fn apply_client_conf(client: OpenQaClient, path: &Path) -> OpenQaClient {
+    match ApiCredentials::from_client_conf(path, client.host()) {
+        Ok(credentials) => client.with_credentials(credentials),
+        Err(_) => client,
+    }
+}
+
 pub fn run_fetch(args: &FetchArgs) -> Result<(), Error> {
-    let client = OpenQaClient::new(&args.host)?;
-    let options = FetchOptions {
-        limit: args.limit,
-        group_id: args.group,
-        ..FetchOptions::default()
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    let client = apply_client_conf(
+        OpenQaClient::new(&args.host)?,
+        &home.join(".config/openqa/client.conf"),
+    );
+    let summary = if args.refresh || args.job.is_some() {
+        refresh_snapshots(&client, &args.data, args.job)?
+    } else {
+        let options = FetchOptions {
+            limit: args.limit,
+            group_id: args.group,
+            ..FetchOptions::default()
+        };
+        fetch_snapshots(&client, &args.data, &options)?
     };
-    let summary = fetch_snapshots(&client, &args.data, &options)?;
     print_warnings(&summary.warnings);
     eprintln!(
         "fetched {} snapshot(s) after scanning {} job(s)",
@@ -121,5 +142,20 @@ mod tests {
     #[test]
     fn prints_fetch_warnings() {
         print_warnings(&["warning one".to_string(), "warning two".to_string()]);
+    }
+
+    #[test]
+    fn applies_credentials_from_client_conf_when_available() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conf = dir.path().join("client.conf");
+        fs::write(&conf, "[127.0.0.1:1]\nkey = k\nsecret = s\n").expect("write");
+        let host = "http://127.0.0.1:1";
+        let basic = OpenQaClient::new(host).expect("client");
+        let with_conf = apply_client_conf(OpenQaClient::new(host).expect("client"), &conf);
+        let missing = apply_client_conf(
+            OpenQaClient::new(host).expect("client"),
+            &dir.path().join("absent.conf"),
+        );
+        let _ = (basic, with_conf, missing);
     }
 }

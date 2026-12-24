@@ -784,6 +784,115 @@ fn current_timestamp() -> String {
     )
 }
 
+pub fn refresh_snapshots(
+    client: &OpenQaClient,
+    data_dir: &Path,
+    job_id: Option<u64>,
+) -> Result<FetchSummary, Error> {
+    let mut fetched = 0;
+    let mut scanned = 0;
+    let mut warnings = Vec::new();
+    if let Some(job_id) = job_id {
+        scanned += 1;
+        refresh_one(client, data_dir, job_id, &mut fetched, &mut warnings);
+        return Ok(FetchSummary {
+            fetched,
+            scanned,
+            warnings,
+        });
+    }
+    let mut job_ids = Vec::new();
+    if data_dir.exists() {
+        for entry in fs::read_dir(data_dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            if path.join("snapshot.json").is_file()
+                && let Some(name) = path.file_name().and_then(|name| name.to_str())
+                && let Ok(job_id) = name.parse::<u64>()
+            {
+                job_ids.push(job_id);
+            }
+        }
+    }
+    job_ids.sort_unstable();
+    for job_id in job_ids {
+        scanned += 1;
+        refresh_one(client, data_dir, job_id, &mut fetched, &mut warnings);
+    }
+    Ok(FetchSummary {
+        fetched,
+        scanned,
+        warnings,
+    })
+}
+
+fn refresh_one(
+    client: &OpenQaClient,
+    data_dir: &Path,
+    job_id: u64,
+    fetched: &mut usize,
+    warnings: &mut Vec<String>,
+) {
+    match refresh_job(client, data_dir, job_id, warnings) {
+        Ok(true) => *fetched += 1,
+        Ok(false) => {}
+        Err(error) => warnings.push(format!("Warning: could not refresh job {job_id}: {error}")),
+    }
+}
+
+fn refresh_job(
+    client: &OpenQaClient,
+    data_dir: &Path,
+    job_id: u64,
+    warnings: &mut Vec<String>,
+) -> Result<bool, Error> {
+    let snapshot_path = data_dir.join(job_id.to_string()).join("snapshot.json");
+    let existing = if snapshot_path.is_file() {
+        Some(load_snapshot(&snapshot_path)?)
+    } else {
+        None
+    };
+    let details = client.fetch_job_details(job_id)?;
+    let llm_comment = match client.fetch_comments(job_id) {
+        Ok(comments) => comments
+            .iter()
+            .find(|comment| is_llm_comment(&comment.text))
+            .and_then(|comment| parse_llm_comment(&comment.text))
+            .or_else(|| {
+                existing
+                    .as_ref()
+                    .map(|snapshot| snapshot.llm_comment.clone())
+            }),
+        Err(error) => {
+            if let Some(existing) = existing.as_ref() {
+                warnings.push(format!(
+                    "Warning: kept existing comment for job {job_id}: {error}"
+                ));
+                Some(existing.llm_comment.clone())
+            } else {
+                return Err(error);
+            }
+        }
+    };
+    let Some(llm_comment) = llm_comment else {
+        warnings.push(format!(
+            "Warning: skipped job {job_id}: no LLM investigation comment"
+        ));
+        return Ok(false);
+    };
+    let fetched_at = current_timestamp();
+    build_snapshot(
+        client,
+        data_dir,
+        job_id,
+        llm_comment,
+        fetched_at,
+        details,
+        warnings,
+    )?;
+    Ok(true)
+}
+
 pub fn load_snapshot(path: &Path) -> Result<Snapshot, Error> {
     let text = fs::read_to_string(path)?;
     Ok(serde_json::from_str(&text)?)
