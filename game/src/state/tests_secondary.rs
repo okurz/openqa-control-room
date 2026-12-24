@@ -659,3 +659,134 @@ fn audio_settings_load_persist_and_warn_without_overwrite() {
     assert_eq!(fs::read_to_string(&audio_path).unwrap(), "{broken");
     assert!(broken.status.contains("not overwritten"));
 }
+
+fn test_judgment(job_id: u64, player: &str, cause: Cause) -> Judgment {
+    Judgment {
+        job_id,
+        test_name: "jeos".to_string(),
+        player: player.to_string(),
+        definitions_version: "1".to_string(),
+        blind_cause: cause,
+        cause,
+        evidence: Evidence::Decisive,
+        evidence_mark: Some(EvidenceMark::ScreenshotRegion {
+            screenshot: "screenshots/shot.png".to_string(),
+            x: 1,
+            y: 1,
+            width: 10,
+            height: 10,
+            module: None,
+            step: None,
+        }),
+        missing_reason: None,
+        severity: Severity::NonCritical,
+        cause_rating: CauseRating::Agree,
+        bisect: GateRating::Right,
+        restart: GateRating::Wrong,
+        reasons: ReasonRating::Grounded,
+        note: None,
+    }
+}
+
+#[test]
+fn imports_leaderboard_comparison_dossier_and_refresh_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let local_path = dir.path().join("judgments.jsonl");
+    let import_path = dir.path().join("import.jsonl");
+    ocr_core::append_judgment(&local_path, &test_judgment(42, "alice", Cause::Test))
+        .expect("local");
+    ocr_core::append_judgment(&import_path, &test_judgment(42, "bob", Cause::Product))
+        .expect("import");
+    let missing_import = dir.path().join("missing.jsonl");
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        local_path.to_str().unwrap_or("judgments.jsonl"),
+        "--import",
+        import_path.to_str().unwrap_or("import.jsonl"),
+        "--import",
+        missing_import.to_str().unwrap_or("missing.jsonl"),
+        "--player",
+        "alice",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert_eq!(state.local_judgments.len(), 1);
+    assert_eq!(state.imported_judgments.len(), 1);
+    assert!(state.status.contains("import file not found"));
+    assert_eq!(state.score, 10);
+    assert_eq!(state.progression.personal_highscore, 10);
+    assert_eq!(state.leaderboard.len(), 2);
+    assert_eq!(state.comparisons.len(), 1);
+    assert_eq!(state.comparisons[0].entries.len(), 1);
+    assert!(!state.comparisons[0].entries[0].agrees_with_viewer);
+
+    let mut inspect_state = state_with_inspect();
+    handle_action(
+        UiAction::ToggleDossier,
+        &jobs,
+        &config,
+        &mut inspect_state,
+        &tasks,
+    );
+    assert!(matches!(inspect_state.overlay, Overlay::Dossier));
+    handle_action(
+        UiAction::ToggleDossier,
+        &jobs,
+        &config,
+        &mut inspect_state,
+        &tasks,
+    );
+    assert!(matches!(inspect_state.overlay, Overlay::Inspect(_)));
+    handle_action(
+        UiAction::ToggleDossier,
+        &jobs,
+        &config,
+        &mut inspect_state,
+        &tasks,
+    );
+    handle_action(
+        UiAction::CloseOverlay,
+        &jobs,
+        &config,
+        &mut inspect_state,
+        &tasks,
+    );
+    assert!(matches!(inspect_state.overlay, Overlay::Inspect(_)));
+
+    state.pending_comments_refresh = false;
+    handle_action(
+        UiAction::RefreshComments,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert!(state.pending_comments_refresh);
+    state.pending_comments_refresh = false;
+    let mut unjudged = state_with_inspect();
+    unjudged.local_judgments.clear();
+    handle_action(
+        UiAction::RefreshComments,
+        &jobs,
+        &config,
+        &mut unjudged,
+        &tasks,
+    );
+    assert!(!unjudged.pending_comments_refresh);
+    assert!(unjudged.status.contains("Judge a job"));
+
+    let mut insufficient = test_judgment(43, "alice", Cause::Test);
+    insufficient.evidence = Evidence::Insufficient;
+    state.local_judgments.push(insufficient);
+    state
+        .contexts
+        .insert(43, crate::state::JobContext::default());
+    update_progression(&config, &mut state, true);
+    assert!(state.toast_seconds > 0.0);
+    assert!(state.toast_message.contains("Achievement unlocked"));
+}

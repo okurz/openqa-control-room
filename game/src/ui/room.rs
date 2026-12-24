@@ -9,6 +9,7 @@ pub(super) fn build_room_hud(
     cases_left: usize,
     target: Option<usize>,
     status: &str,
+    toast: &str,
     config: &Config,
     jobs: &Jobs,
 ) {
@@ -125,6 +126,32 @@ pub(super) fn build_room_hud(
                 spawn_label(panel, assets, message, 17.0, color);
             });
         });
+
+    if !toast.is_empty() {
+        parent
+            .spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: percent(50),
+                    top: px(20),
+                    margin: UiRect {
+                        left: px(-220),
+                        ..default()
+                    },
+                    width: px(440),
+                    padding: px(10).all(),
+                    border: px(1).all(),
+                    border_radius: BorderRadius::all(px(5)),
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(PANEL_BG),
+                BorderColor::all(TEXT_GOOD),
+            ))
+            .with_children(|panel| {
+                spawn_label(panel, assets, toast, 16.0, TEXT_GOOD);
+            });
+    }
 
     if !status.is_empty() {
         parent

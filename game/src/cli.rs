@@ -11,6 +11,7 @@ pub enum ViewKind {
     Complete,
     Marked,
     Needle,
+    Dossier,
 }
 
 pub fn parse_window_size(input: &str) -> Result<(u32, u32), String> {
@@ -56,6 +57,8 @@ pub struct Args {
     pub module: Option<String>,
     #[arg(long)]
     pub step: Option<usize>,
+    #[arg(long = "import")]
+    pub import: Vec<PathBuf>,
     #[arg(long)]
     pub demo: bool,
     #[arg(long, default_value = "1280x800", value_parser = parse_window_size)]
@@ -72,6 +75,7 @@ pub struct Config {
     pub job: Option<u64>,
     pub module: Option<String>,
     pub step: Option<usize>,
+    pub import_paths: Vec<PathBuf>,
     pub screenshot: Option<PathBuf>,
     pub player: String,
     pub persist: bool,
@@ -90,6 +94,7 @@ impl Config {
             job: args.job,
             module: args.module.clone(),
             step: args.step,
+            import_paths: args.import.clone(),
             screenshot: args.screenshot.clone(),
             player,
             persist: !screenshot_mode && !args.demo,
@@ -122,6 +127,7 @@ mod tests {
         assert_eq!(args.post_host, None);
         assert_eq!(args.module, None);
         assert_eq!(args.step, None);
+        assert!(args.import.is_empty());
         assert_eq!(args.window, (1280, 800));
         assert!(!args.demo);
         let config = Config::from_args(&args, "alice".to_string());
@@ -213,5 +219,21 @@ mod tests {
         let config = Config::from_args(&args, "alice".to_string());
         assert_eq!(config.module.as_deref(), Some("resolve_dependency_issues"));
         assert_eq!(config.step, Some(1));
+        let with_import = parse(&[
+            "control-room-game",
+            "--import",
+            "/tmp/other.jsonl",
+            "--view",
+            "dossier",
+        ]);
+        assert_eq!(with_import.import, vec![PathBuf::from("/tmp/other.jsonl")]);
+        assert_eq!(
+            Config::from_args(&with_import, "alice".to_string()).view,
+            ViewKind::Dossier
+        );
+        assert_eq!(
+            Config::from_args(&with_import, "alice".to_string()).import_paths,
+            vec![PathBuf::from("/tmp/other.jsonl")]
+        );
     }
 }

@@ -1,12 +1,13 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use bevy::prelude::*;
 use ocr_core::{
-    AudioSettings, Cause, Evidence, EvidenceMark, GateRating, Judgment, JudgmentSession,
-    LlmComment, MissingReason, Phase, ReasonRating, Severity, SoundEffect, append_judgment,
-    audio_settings_path, load_judgments_lenient, render_judgment_comment,
+    AudioSettings, Cause, Evidence, EvidenceMark, GateRating, JobComparison, JobContext, Judgment,
+    JudgmentSession, LeaderboardRow, LlmComment, MissingReason, Phase, ProgressReport,
+    ReasonRating, Severity, SoundEffect, append_judgment, audio_settings_path, compare_jobs,
+    evaluate_progress, leaderboard, load_judgments_lenient, rank_title, render_judgment_comment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -16,8 +17,8 @@ use crate::model::{
     CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
     cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index,
     first_failed_step_index, flip_gate, job_url, letterbox_rect_f32, log_evidence_mark,
-    outcome_from_judgment, pop_note_char, post_host_configured, push_note_char, score_for_player,
-    timeline_modules, timeline_steps,
+    outcome_from_judgment, pop_note_char, post_host_configured, push_note_char, timeline_modules,
+    timeline_steps,
 };
 use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
@@ -28,6 +29,8 @@ pub enum PaneKind {
     Facts,
     Reveal,
     Comment,
+    DossierLeft,
+    DossierRight,
 }
 
 #[derive(Debug, Clone)]
@@ -120,6 +123,7 @@ pub enum Overlay {
     None,
     Inspect(InspectState),
     Judge(JudgeState),
+    Dossier,
 }
 
 #[derive(Debug, Clone)]
@@ -166,6 +170,8 @@ pub enum UiAction {
     RequestPost,
     CancelPost,
     ConfirmPost,
+    ToggleDossier,
+    RefreshComments,
 }
 #[derive(Resource)]
 pub struct UiState {
@@ -187,6 +193,19 @@ pub struct UiState {
     pub audio_settings_path: PathBuf,
     pub audio_settings_writable: bool,
     pub pending_sounds: Vec<SoundEffect>,
+    pub local_judgments: Vec<Judgment>,
+    pub imported_judgments: Vec<Judgment>,
+    pub refreshed_judgments: Vec<Judgment>,
+    pub contexts: BTreeMap<u64, JobContext>,
+    pub published_jobs: BTreeSet<u64>,
+    pub progression: ProgressReport,
+    pub leaderboard: Vec<LeaderboardRow>,
+    pub comparisons: Vec<JobComparison>,
+    pub pending_comments_refresh: bool,
+    pub comments_refresh_in_flight: bool,
+    pub toast_message: String,
+    pub toast_seconds: f32,
+    pub dossier_return: Option<Box<Overlay>>,
 }
 
 impl Default for UiState {
@@ -210,7 +229,90 @@ impl Default for UiState {
             audio_settings_path: PathBuf::new(),
             audio_settings_writable: true,
             pending_sounds: Vec::new(),
+            local_judgments: Vec::new(),
+            imported_judgments: Vec::new(),
+            refreshed_judgments: Vec::new(),
+            contexts: BTreeMap::new(),
+            published_jobs: BTreeSet::new(),
+            progression: empty_progress(),
+            leaderboard: Vec::new(),
+            comparisons: Vec::new(),
+            pending_comments_refresh: false,
+            comments_refresh_in_flight: false,
+            toast_message: String::new(),
+            toast_seconds: 0.0,
+            dossier_return: None,
         }
+    }
+}
+
+fn empty_progress() -> ProgressReport {
+    ProgressReport {
+        score: ocr_core::ScoreBreakdown::default(),
+        personal_highscore: 0,
+        cases: 0,
+        rank: rank_title(0).to_string(),
+        next_rank: ocr_core::progression::next_rank(0).map(|(title, _)| title.to_string()),
+        points_to_next_rank: ocr_core::progression::next_rank(0).map(|(_, points)| points),
+        achievements: Vec::new(),
+    }
+}
+
+pub fn update_progression(config: &Config, state: &mut UiState, notify: bool) {
+    let previous: Vec<&'static str> = state
+        .progression
+        .achievements
+        .iter()
+        .filter(|achievement| achievement.earned)
+        .map(|achievement| achievement.id.id())
+        .collect();
+    let mut combined = state.local_judgments.clone();
+    combined.extend(state.imported_judgments.iter().cloned());
+    combined.extend(state.refreshed_judgments.iter().cloned());
+    let report = evaluate_progress(
+        &combined,
+        &combined,
+        &config.player,
+        &state.contexts,
+        &state.published_jobs,
+    );
+    if notify {
+        let new_titles: Vec<&str> = report
+            .achievements
+            .iter()
+            .filter(|achievement| achievement.earned && !previous.contains(&achievement.id.id()))
+            .map(|achievement| achievement.title.as_str())
+            .collect();
+        if let Some(first) = new_titles.first() {
+            let extra = new_titles.len().saturating_sub(1);
+            state.toast_message = if extra == 0 {
+                format!("Achievement unlocked: {first}")
+            } else {
+                format!("Achievements unlocked: {first} +{extra}")
+            };
+            state.toast_seconds = 4.5;
+            state.pending_sounds.push(SoundEffect::Achievement);
+        }
+    }
+    state.score = report.personal_highscore;
+    state.progression = report;
+    let mut published_by_player = BTreeMap::new();
+    if !state.published_jobs.is_empty() {
+        published_by_player.insert(config.player.clone(), state.published_jobs.clone());
+    }
+    state.leaderboard = leaderboard(&combined, &state.contexts, &published_by_player);
+    state.comparisons = compare_jobs(&combined, &config.player);
+}
+
+pub fn tick_toast(time: Res<Time>, mut state: ResMut<UiState>) {
+    if state.toast_seconds <= 0.0 {
+        return;
+    }
+    state.toast_seconds -= time.delta_secs();
+    if state.toast_seconds <= 0.0 {
+        state.toast_seconds = 0.0;
+        state.toast_message.clear();
+        state.dirty = true;
     }
 }
 
@@ -243,7 +345,6 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
         .filter(|outcome| **outcome != MachineOutcome::Fire)
         .count();
     state.cases_left = jobs.len().saturating_sub(judged);
-    state.score = score_for_player(&judgments, &config.player);
     match CommentIds::load(&comments_sidecar_path(&config.judgments_path)) {
         Ok(ids) => {
             state.comment_ids = ids;
@@ -277,6 +378,53 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
         }
     }
     state.audio_settings_path = audio_path;
+    state.local_judgments = judgments.clone();
+    state.imported_judgments.clear();
+    state.refreshed_judgments.clear();
+    for import_path in &config.import_paths {
+        if !import_path.is_file() {
+            warnings.push(format!(
+                "Warning: import file not found: {}",
+                import_path.display()
+            ));
+            continue;
+        }
+        match load_judgments_lenient(import_path) {
+            Ok((imported, import_warnings)) => {
+                state.imported_judgments.extend(imported);
+                warnings.extend(import_warnings);
+            }
+            Err(error) => warnings.push(format!(
+                "Warning: could not import {}: {error}",
+                import_path.display()
+            )),
+        }
+    }
+    state.contexts = jobs
+        .items
+        .iter()
+        .map(|job| {
+            (
+                job.snapshot.job_id,
+                JobContext {
+                    group: job.snapshot.group.clone(),
+                    failing_modules: job
+                        .snapshot
+                        .failing_modules
+                        .iter()
+                        .map(|module| module.name.clone())
+                        .collect(),
+                    modules: timeline_modules(&job.snapshot)
+                        .iter()
+                        .map(|module| module.name.clone())
+                        .collect(),
+                },
+            )
+        })
+        .collect();
+    let published_host = config.post_host.as_deref().unwrap_or(&config.host);
+    state.published_jobs = state.comment_ids.jobs_for(published_host, &config.player);
+    update_progression(config, state, false);
     let mut status = format!(
         "Loaded {} failed jobs. Player: {}",
         jobs.len(),
@@ -319,6 +467,9 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
     let show_needle = config.view == ViewKind::Needle;
     match config.view {
         ViewKind::Room => {}
+        ViewKind::Dossier => {
+            state.overlay = Overlay::Dossier;
+        }
         ViewKind::Inspect | ViewKind::Needle => {
             state.overlay = Overlay::Inspect(InspectState {
                 job,

@@ -5,7 +5,7 @@ use ocr_game::assets::{Jobs, load_jobs_filtered};
 use ocr_game::audio::{GameAudio, setup_audio, update_audio};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
-use ocr_game::state::{UiState, initialize_state, setup_initial_view};
+use ocr_game::state::{UiState, initialize_state, setup_initial_view, tick_toast};
 use ocr_game::tasks::{TaskQueue, dispatch_requests, poll_tasks};
 use ocr_game::ui::{
     ScreenshotState, drive_screenshot, handle_action_keys, mark_window_resize_dirty, rebuild_ui,
@@ -63,6 +63,7 @@ fn main() {
                 scroll_panes,
                 update_drag_overlay,
                 mark_window_resize_dirty,
+                tick_toast,
                 rebuild_ui,
                 drive_screenshot,
             )

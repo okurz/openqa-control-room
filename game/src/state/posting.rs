@@ -81,6 +81,8 @@ pub fn apply_post_result(
             state
                 .comment_ids
                 .set(&finished.host, &finished.player, finished.job_id, id);
+            state.published_jobs.insert(finished.job_id);
+            update_progression(config, state, true);
             let mut save_note = String::new();
             if config.persist {
                 if state.comment_ids_writable {
@@ -171,7 +173,8 @@ pub(super) fn submit_rating(config: &Config, state: &mut UiState) {
     }
     state.progress.remove(&config.player, judgment.job_id);
     persist_progress(config, state);
-    state.score += judgment.score();
+    state.local_judgments.push(judgment.clone());
+    update_progression(config, state, true);
     let comment = render_judgment_comment(&judgment);
     if let Some(judge) = judge_mut(state) {
         judge.rating.note_editing = false;

@@ -23,6 +23,24 @@ pub fn handle_action(
         UiAction::LogToTop => log_to_top(state),
         UiAction::ToggleNeedle => toggle_needle(state),
         UiAction::CycleLogSource => cycle_log_source(jobs, state),
+        UiAction::ToggleDossier => toggle_dossier(state),
+        UiAction::RefreshComments => {
+            let judged: BTreeSet<u64> = state
+                .local_judgments
+                .iter()
+                .filter(|judgment| judgment.player == config.player)
+                .map(|judgment| judgment.job_id)
+                .collect();
+            if judged.is_empty() {
+                state.status = "Judge a job before refreshing others' comments.".to_string();
+            } else if state.comments_refresh_in_flight {
+                state.status = "Comment refresh already running.".to_string();
+            } else {
+                state.pending_comments_refresh = true;
+                state.status = "Refreshing other players' comments...".to_string();
+            }
+            state.dirty = true;
+        }
         UiAction::ToggleMute => {
             state.audio_settings.toggle_mute();
             if persist_audio_settings(config, state) {
@@ -49,6 +67,7 @@ pub fn handle_action(
                 Overlay::Inspect(inspect) => Some(inspect.job),
                 Overlay::Judge(judge) => Some(judge.job),
                 Overlay::None => state.target_job,
+                Overlay::Dossier => None,
             };
             if let Some(index) = job
                 && let Some(job_data) = jobs.get(index)
@@ -335,7 +354,7 @@ pub(super) fn cycle_screenshot(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             true
         }
-        Overlay::None => false,
+        Overlay::None | Overlay::Dossier => false,
     };
     if changed {
         state.dirty = true;
@@ -346,7 +365,7 @@ pub(super) fn toggle_needle(state: &mut UiState) {
     match &mut state.overlay {
         Overlay::Inspect(inspect) => inspect.show_needle = !inspect.show_needle,
         Overlay::Judge(judge) => judge.show_needle = !judge.show_needle,
-        Overlay::None => return,
+        Overlay::None | Overlay::Dossier => return,
     }
     state.dirty = true;
 }
@@ -372,7 +391,7 @@ pub(super) fn cycle_log_source(jobs: &Jobs, state: &mut UiState) {
                 judge.pending_mark = None;
             }
         }
-        Overlay::None => return,
+        Overlay::None | Overlay::Dossier => return,
     }
     state.dirty = true;
 }
@@ -430,7 +449,7 @@ fn step_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             changed
         }
-        Overlay::None => false,
+        Overlay::None | Overlay::Dossier => false,
     };
     if changed {
         state.dirty = true;
@@ -479,7 +498,7 @@ fn module_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
             }
             changed
         }
-        Overlay::None => false,
+        Overlay::None | Overlay::Dossier => false,
     };
     if changed {
         state.dirty = true;
@@ -526,7 +545,7 @@ fn select_module(jobs: &Jobs, state: &mut UiState, index: usize) {
             }
             changed
         }
-        Overlay::None => false,
+        Overlay::None | Overlay::Dossier => false,
     };
     if changed {
         state.dirty = true;
@@ -576,7 +595,7 @@ fn select_step(jobs: &Jobs, state: &mut UiState, index: usize) {
             }
             changed
         }
-        Overlay::None => false,
+        Overlay::None | Overlay::Dossier => false,
     };
     if changed {
         state.dirty = true;
@@ -684,7 +703,7 @@ fn log_to_top(state: &mut UiState) {
             judge.log_scroll = None;
             state.dirty = true;
         }
-        Overlay::None => {}
+        Overlay::None | Overlay::Dossier => {}
     }
 }
 
@@ -703,9 +722,27 @@ fn persist_audio_settings(config: &Config, state: &mut UiState) -> bool {
     true
 }
 
+fn toggle_dossier(state: &mut UiState) {
+    if matches!(state.overlay, Overlay::Dossier) {
+        state.overlay = state
+            .dossier_return
+            .take()
+            .map(|overlay| *overlay)
+            .unwrap_or(Overlay::None);
+    } else {
+        let previous = std::mem::take(&mut state.overlay);
+        state.dossier_return = Some(Box::new(previous));
+        state.overlay = Overlay::Dossier;
+    }
+    state.dirty = true;
+}
+
 pub(super) fn close_overlay(state: &mut UiState) {
     match &state.overlay {
         Overlay::None => {}
+        Overlay::Dossier => {
+            toggle_dossier(state);
+        }
         Overlay::Inspect(_) => {
             state.overlay = Overlay::None;
             state.pending_sounds.push(SoundEffect::InspectClose);

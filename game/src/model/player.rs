@@ -91,6 +91,14 @@ impl CommentIds {
             .insert(Self::key(host, player, job_id), comment_id);
     }
 
+    pub fn jobs_for(&self, host: &str, player: &str) -> std::collections::BTreeSet<u64> {
+        let prefix = format!("{}|{}|", host.trim_end_matches('/'), player);
+        self.entries
+            .keys()
+            .filter_map(|key| key.strip_prefix(&prefix)?.parse::<u64>().ok())
+            .collect()
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         match fs::read_to_string(path) {
             Ok(text) => serde_json::from_str(&text)

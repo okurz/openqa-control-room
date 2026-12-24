@@ -88,7 +88,7 @@ pub fn scroll_panes(
                     state.dirty = true;
                 }
             }
-            Overlay::None => {}
+            Overlay::None | Overlay::Dossier => {}
         }
     }
 }
@@ -133,6 +133,9 @@ pub fn handle_action_keys(
         return;
     }
     let mut actions: Vec<UiAction> = Vec::new();
+    if keys.just_pressed(KeyCode::Tab) {
+        actions.push(UiAction::ToggleDossier);
+    }
     if keys.just_pressed(KeyCode::KeyM) {
         actions.push(UiAction::ToggleMute);
     }
@@ -314,6 +317,14 @@ pub fn handle_action_keys(
                     }
                     Phase::Complete | Phase::Skipped => {}
                 }
+            }
+        }
+        Overlay::Dossier => {
+            if keys.just_pressed(KeyCode::Escape) {
+                actions.push(UiAction::CloseOverlay);
+            }
+            if keys.just_pressed(KeyCode::KeyR) {
+                actions.push(UiAction::RefreshComments);
             }
         }
     }

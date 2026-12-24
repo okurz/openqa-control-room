@@ -4,11 +4,13 @@ use std::sync::Mutex;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
 use bevy::prelude::*;
-use ocr_core::{ApiCredentials, Error, OpenQaClient};
+use ocr_core::{
+    ApiCredentials, Error, JobComment, OpenQaClient, published_judgments_from_comments,
+};
 
 use crate::cli::Config;
 use crate::model::post_host_configured;
-use crate::state::{CopyRequest, UiState, apply_post_result};
+use crate::state::{CopyRequest, UiState, apply_post_result, update_progression};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PostRequest {
@@ -37,9 +39,29 @@ pub struct PostFinished {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentRefreshRequest {
+    pub host: String,
+    pub jobs: Vec<(u64, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentFetchResult {
+    pub job_id: u64,
+    pub test_name: String,
+    pub comments: Result<Vec<JobComment>, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommentRefreshFinished {
+    pub host: String,
+    pub results: Vec<CommentFetchResult>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskResult {
     Status(String),
     PostFinished(PostFinished),
+    CommentsFinished(CommentRefreshFinished),
 }
 
 #[derive(Resource)]
@@ -101,6 +123,43 @@ impl TaskQueue {
                 ),
             };
             let _ = sender.send(TaskResult::Status(message));
+        });
+    }
+
+    pub fn refresh_comments(&self, request: CommentRefreshRequest) {
+        let sender = self.sender.clone();
+        std::thread::spawn(move || {
+            let client =
+                ApiCredentials::from_default_config(&request.host).and_then(|credentials| {
+                    OpenQaClient::new(&request.host)
+                        .map(|client| client.with_credentials(credentials))
+                });
+            let results = match client {
+                Ok(client) => request
+                    .jobs
+                    .iter()
+                    .map(|(job_id, test_name)| CommentFetchResult {
+                        job_id: *job_id,
+                        test_name: test_name.clone(),
+                        comments: client
+                            .fetch_comments(*job_id)
+                            .map_err(|error| error.to_string()),
+                    })
+                    .collect(),
+                Err(error) => request
+                    .jobs
+                    .iter()
+                    .map(|(job_id, test_name)| CommentFetchResult {
+                        job_id: *job_id,
+                        test_name: test_name.clone(),
+                        comments: Err(error.to_string()),
+                    })
+                    .collect(),
+            };
+            let _ = sender.send(TaskResult::CommentsFinished(CommentRefreshFinished {
+                host: request.host,
+                results,
+            }));
         });
     }
 
@@ -190,6 +249,33 @@ pub fn dispatch_requests(tasks: Res<TaskQueue>, config: Res<Config>, mut state: 
     {
         tasks.copy_and_open(copy);
     }
+    if state.pending_comments_refresh {
+        state.pending_comments_refresh = false;
+        if !config.interactive {
+            state.comments_refresh_in_flight = false;
+            state.status = "Comment refresh disabled in screenshot mode.".to_string();
+        } else {
+            let mut jobs: Vec<(u64, String)> = Vec::new();
+            for judgment in &state.local_judgments {
+                if judgment.player == config.player
+                    && !jobs.iter().any(|(job_id, _)| *job_id == judgment.job_id)
+                {
+                    jobs.push((judgment.job_id, judgment.test_name.clone()));
+                }
+            }
+            if jobs.is_empty() {
+                state.comments_refresh_in_flight = false;
+                state.status = "Judge a job before refreshing others' comments.".to_string();
+            } else {
+                state.comments_refresh_in_flight = true;
+                tasks.refresh_comments(CommentRefreshRequest {
+                    host: config.host.clone(),
+                    jobs,
+                });
+            }
+        }
+        state.dirty = true;
+    }
     if let Some(post) = state.pending_post.take() {
         let allowed = config.interactive
             && config.persist
@@ -222,8 +308,56 @@ pub fn poll_tasks(tasks: Res<TaskQueue>, config: Res<Config>, mut state: ResMut<
                 }
                 state.dirty = true;
             }
+            TaskResult::CommentsFinished(finished) => {
+                apply_comment_refresh(finished, &config, &mut state);
+            }
         }
     }
+}
+
+pub fn apply_comment_refresh(
+    finished: CommentRefreshFinished,
+    config: &Config,
+    state: &mut UiState,
+) {
+    state.comments_refresh_in_flight = false;
+    let mut warnings = Vec::new();
+    let mut updated = 0;
+    for result in finished.results {
+        match result.comments {
+            Ok(comments) => {
+                let judged = state.local_judgments.iter().any(|judgment| {
+                    judgment.player == config.player && judgment.job_id == result.job_id
+                });
+                let parsed = published_judgments_from_comments(
+                    result.job_id,
+                    &result.test_name,
+                    &comments,
+                    &config.player,
+                    judged,
+                );
+                state
+                    .refreshed_judgments
+                    .retain(|judgment| judgment.job_id != result.job_id);
+                state.refreshed_judgments.extend(parsed);
+                updated += 1;
+            }
+            Err(error) => warnings.push(format!("job #{}: {error}", result.job_id)),
+        }
+    }
+    update_progression(config, state, false);
+    state.status = if warnings.is_empty() {
+        format!(
+            "Refreshed published comments for {updated} judged job(s) from {}.",
+            finished.host
+        )
+    } else {
+        format!(
+            "Refreshed {updated} job(s) with warnings: {}",
+            warnings.join("; ")
+        )
+    };
+    state.dirty = true;
 }
 
 pub fn ensure_post_available(config: &Config) -> bool {
@@ -265,6 +399,78 @@ mod tests {
         assert!(!state.post_in_flight);
         assert!(state.status.contains("Posting disabled"));
         assert!(app.world().resource::<TaskQueue>().try_recv().is_none());
+    }
+
+    #[test]
+    fn comment_refresh_parses_only_judged_visible_published_comments() {
+        use ocr_core::{
+            Cause, CauseRating, Evidence, GateRating, Judgment, ReasonRating, Severity,
+        };
+        let args = Args::try_parse_from(["control-room-game", "--demo"]).expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let mut state = UiState::default();
+        let local = Judgment {
+            job_id: 10,
+            test_name: "test@64".to_string(),
+            player: "alice".to_string(),
+            definitions_version: "1".to_string(),
+            blind_cause: Cause::Test,
+            cause: Cause::Test,
+            evidence: Evidence::Decisive,
+            evidence_mark: None,
+            missing_reason: None,
+            severity: Severity::NonCritical,
+            cause_rating: CauseRating::Agree,
+            bisect: GateRating::Right,
+            restart: GateRating::Wrong,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        };
+        state.local_judgments.push(local);
+        let comment = JobComment {
+            id: 1,
+            user_name: "bob".to_string(),
+            text: "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification agree · BISECT right · Restart wrong · reasons grounded\n- definitions: 1 · note: none\n\nflag:verbatim".to_string(),
+            created: None,
+            updated: None,
+        };
+        let hidden = JobComment {
+            id: 2,
+            user_name: "carol".to_string(),
+            text: comment.text.clone(),
+            created: None,
+            updated: None,
+        };
+        apply_comment_refresh(
+            CommentRefreshFinished {
+                host: "https://example.test".to_string(),
+                results: vec![
+                    CommentFetchResult {
+                        job_id: 10,
+                        test_name: "test@64".to_string(),
+                        comments: Ok(vec![comment]),
+                    },
+                    CommentFetchResult {
+                        job_id: 11,
+                        test_name: "other".to_string(),
+                        comments: Ok(vec![hidden]),
+                    },
+                    CommentFetchResult {
+                        job_id: 12,
+                        test_name: "bad".to_string(),
+                        comments: Err("network down".to_string()),
+                    },
+                ],
+            },
+            &config,
+            &mut state,
+        );
+        assert_eq!(state.refreshed_judgments.len(), 1);
+        assert_eq!(state.refreshed_judgments[0].player, "bob");
+        assert_eq!(state.refreshed_judgments[0].job_id, 10);
+        assert!(state.status.contains("warnings"));
+        assert!(state.status.contains("network down"));
+        assert!(!state.comments_refresh_in_flight);
     }
 
     #[test]

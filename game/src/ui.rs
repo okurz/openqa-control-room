@@ -246,7 +246,15 @@ pub fn rebuild_ui(
                     build_judge(parent, &assets, job, judge, &status, &config, sizing);
                 }
             }
+            Overlay::Dossier => {
+                build_dossier(parent, &assets, &config, &state);
+            }
             Overlay::None => {
+                let toast = if state.toast_seconds > 0.0 {
+                    state.toast_message.as_str()
+                } else {
+                    ""
+                };
                 build_room_hud(
                     parent,
                     &assets,
@@ -255,6 +263,7 @@ pub fn rebuild_ui(
                     cases_left,
                     target,
                     &status,
+                    toast,
                     &config,
                     &jobs,
                 );
@@ -263,6 +272,7 @@ pub fn rebuild_ui(
     state.overlay = overlay;
 }
 
+mod dossier;
 mod evidence;
 mod input;
 mod judge;
@@ -270,6 +280,7 @@ mod logs;
 mod rating;
 mod room;
 
+use dossier::*;
 use evidence::*;
 pub use input::{
     drive_screenshot, handle_action_keys, mark_window_resize_dirty, scroll_panes,
