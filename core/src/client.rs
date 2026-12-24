@@ -12,6 +12,7 @@ use crate::error::Error;
 
 // openQA instances behind anubis challenge browser user agents on test file routes.
 const USER_AGENT: &str = "curl/8.5.0";
+const MAX_RESPONSE_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ApiCredentials {
@@ -263,7 +264,12 @@ impl OpenQaClient {
             .header("Accept", "application/json")
             .call()
             .map_err(map_ureq)?;
-        let text = response.body_mut().read_to_string().map_err(map_ureq)?;
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_string()
+            .map_err(map_ureq)?;
         Ok(serde_json::from_str(&text)?)
     }
 
@@ -274,13 +280,25 @@ impl OpenQaClient {
             .get(&self.url(path_query))
             .call()
             .map_err(map_ureq)?;
-        response.body_mut().read_to_vec().map_err(map_ureq)
+        response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_vec()
+            .map_err(map_ureq)
     }
 
     fn get_optional_bytes(&self, path_query: &str) -> Result<Option<Vec<u8>>, Error> {
         self.rate_limiter.wait();
         match self.agent.get(&self.url(path_query)).call() {
-            Ok(mut response) => Ok(Some(response.body_mut().read_to_vec().map_err(map_ureq)?)),
+            Ok(mut response) => Ok(Some(
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(MAX_RESPONSE_BYTES)
+                    .read_to_vec()
+                    .map_err(map_ureq)?,
+            )),
             Err(ureq::Error::StatusCode(404)) => Ok(None),
             Err(error) => Err(map_ureq(error)),
         }
@@ -373,7 +391,12 @@ impl OpenQaClient {
             builder = builder.header(name.as_str(), value.as_str());
         }
         let mut response = builder.send_form([("text", text)]).map_err(map_ureq)?;
-        let body = response.body_mut().read_to_string().map_err(map_ureq)?;
+        let body = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_RESPONSE_BYTES)
+            .read_to_string()
+            .map_err(map_ureq)?;
         let value: serde_json::Value = serde_json::from_str(&body)?;
         value
             .get("id")
