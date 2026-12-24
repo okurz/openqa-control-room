@@ -41,7 +41,7 @@ Build with the locked dependency set:
 make build
 ```
 
-## Install on openSUSE Tumbleweed
+## Install on openSUSE Tumbleweed and Slowroll
 
 Add the repository and install the package:
 
@@ -55,17 +55,14 @@ Without `--gpg-auto-import-keys`, the first refresh asks
 `Do you want to reject the key, trust temporarily, or trust always? [r/t/a/?] (r):`
 and the default `r` rejects the project key; answer `a` instead.
 
-`opi` also finds the package on Tumbleweed:
+`opi` also finds the package on Tumbleweed and Tumbleweed-Slowroll:
 
 ```sh
 sudo zypper install opi
 opi openqa-control-room
 ```
 
-`opi` queries the OBS project matching the running distribution. On
-Tumbleweed-Slowroll it searches `openSUSE:Slowroll` and does not list the
-package, which is published for `openSUSE_Tumbleweed`; use the zypper commands
-above there.
+On Slowroll use the `openSUSE_Slowroll` repository path in the zypper commands.
 
 Fetch snapshots and start the game:
 
