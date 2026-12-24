@@ -9,8 +9,8 @@ use crate::cli::{Config, ViewKind};
 use crate::model::{
     CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
     cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index, flip_gate, job_url,
-    log_evidence_mark, needle_for_screenshot, outcome_from_judgment, pop_note_char,
-    post_host_configured, push_note_char, rect_from_normalized, score_for_player,
+    letterbox_rect_f32, log_evidence_mark, needle_for_screenshot, outcome_from_judgment,
+    pop_note_char, post_host_configured, push_note_char, score_for_player,
 };
 use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
@@ -258,6 +258,17 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
             let session = new_session(config, job_data);
             state.overlay =
                 Overlay::Judge(JudgeState::new(job, session, screenshot, show_needle, 0));
+        }
+        ViewKind::Marked => {
+            let mut session = new_session(config, job_data);
+            let _ = session.answer(true);
+            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0);
+            judge.drag = Some(DragState {
+                start: (-0.35, -0.25),
+                distance: (60.0, 40.0),
+                size: (100.0, 100.0),
+            });
+            state.overlay = Overlay::Judge(judge);
         }
         ViewKind::Reveal | ViewKind::Complete => {
             let mut session = new_session(config, job_data);
@@ -922,7 +933,7 @@ fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
     };
     let mark = jobs.get(job).and_then(|job_data| {
         let image = job_data.screenshots.get(screenshot)?;
-        rect_from_normalized(drag.start, end, image.size).map(|(x, y, width, height)| {
+        letterbox_rect_f32(drag.start, end, node_size, image.size).map(|(x, y, width, height)| {
             EvidenceMark::ScreenshotRegion {
                 screenshot: image.file.clone(),
                 x,
@@ -1418,7 +1429,9 @@ mod tests {
         let out = dir.path().join("shot.png");
         let path = dir.path().join("judgments.jsonl");
         let jobs = sample_jobs();
-        for view in ["room", "inspect", "question", "reveal", "complete"] {
+        for view in [
+            "room", "inspect", "question", "reveal", "complete", "marked",
+        ] {
             let args = Args::try_parse_from([
                 "control-room-game",
                 "--screenshot",
@@ -1443,6 +1456,11 @@ mod tests {
             match view {
                 "room" => assert!(matches!(state.overlay, Overlay::None)),
                 "inspect" => assert!(matches!(state.overlay, Overlay::Inspect(_))),
+                "marked" => {
+                    let judge = judge(&state);
+                    assert_eq!(*judge.session.phase(), Phase::MarkEvidence);
+                    assert!(judge.drag.is_some());
+                }
                 "question" => {
                     let judge = judge(&state);
                     assert_eq!(*judge.session.phase(), Phase::Question { index: 0 });

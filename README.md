@@ -25,7 +25,7 @@ Options:
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
 - `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
 - `--demo`: play without writing judgments or posting.
-- `--screenshot PATH [--view room|inspect|question|reveal|complete] [--job ID]`:
+- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked] [--job ID]`:
   render one view for a few frames, save a PNG and exit without writing judgments
   or posting.
 
@@ -40,6 +40,8 @@ Options:
 - `←` / `→` or buttons cycle screenshots; `N` toggles the needle image.
 - `L` cycles log excerpts (module autoinst log, serial log).
 - Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
+  Logs open at the first failure marker (highlighted neutral); steps start at the first failed step.
+- `--view marked` renders the evidence-marking view with a sample drag rectangle.
 - `O` opens the job page in the browser; `Esc` or `E` returns to the room.
 - `J` starts judging (unjudged jobs only).
 

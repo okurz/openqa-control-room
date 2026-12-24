@@ -295,28 +295,50 @@ pub fn pop_note_char(note: &mut String) {
     note.pop();
 }
 
+pub fn letterbox_rect_f32(
+    start: (f32, f32),
+    end: (f32, f32),
+    viewport: (f32, f32),
+    pixels: (u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    if pixels.0 == 0 || pixels.1 == 0 || viewport.0 <= 0.0 || viewport.1 <= 0.0 {
+        return None;
+    }
+    let image_w = pixels.0 as f32;
+    let image_h = pixels.1 as f32;
+    let scale = (viewport.0 / image_w).min(viewport.1 / image_h);
+    let display_w = image_w * scale;
+    let display_h = image_h * scale;
+    let offset_x = (viewport.0 - display_w) / 2.0;
+    let offset_y = (viewport.1 - display_h) / 2.0;
+    let to_pixel_x = |norm: f32| {
+        let viewport_x = (norm + 0.5).clamp(0.0, 1.0) * viewport.0 - offset_x;
+        viewport_x.clamp(0.0, display_w) / display_w * image_w
+    };
+    let to_pixel_y = |norm: f32| {
+        let viewport_y = (norm + 0.5).clamp(0.0, 1.0) * viewport.1 - offset_y;
+        viewport_y.clamp(0.0, display_h) / display_h * image_h
+    };
+    let x_a = to_pixel_x(start.0.min(end.0));
+    let x_b = to_pixel_x(start.0.max(end.0));
+    let y_a = to_pixel_y(start.1.min(end.1));
+    let y_b = to_pixel_y(start.1.max(end.1));
+    let left = (x_a + 1e-4).floor().clamp(0.0, image_w) as u32;
+    let right = (x_b - 1e-4).ceil().clamp(0.0, image_w) as u32;
+    let top = (y_a + 1e-4).floor().clamp(0.0, image_h) as u32;
+    let bottom = (y_b - 1e-4).ceil().clamp(0.0, image_h) as u32;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, top, right - left, bottom - top))
+}
+
 pub fn rect_from_normalized(
     start: (f32, f32),
     end: (f32, f32),
     pixels: (u32, u32),
 ) -> Option<(u32, u32, u32, u32)> {
-    if pixels.0 == 0 || pixels.1 == 0 {
-        return None;
-    }
-    let x0 = (start.0.min(end.0) + 0.5).clamp(0.0, 1.0);
-    let x1 = (start.0.max(end.0) + 0.5).clamp(0.0, 1.0);
-    let y0 = (start.1.min(end.1) + 0.5).clamp(0.0, 1.0);
-    let y1 = (start.1.max(end.1) + 0.5).clamp(0.0, 1.0);
-    let width_f = pixels.0 as f32;
-    let height_f = pixels.1 as f32;
-    let left = (x0 * width_f + 1e-4).floor().clamp(0.0, width_f) as u32;
-    let right = (x1 * width_f - 1e-4).ceil().clamp(0.0, width_f) as u32;
-    let top = (y0 * height_f + 1e-4).floor().clamp(0.0, height_f) as u32;
-    let bottom = (y1 * height_f - 1e-4).ceil().clamp(0.0, height_f) as u32;
-    if right <= left || bottom <= top {
-        return None;
-    }
-    Some((left, top, right - left, bottom - top))
+    letterbox_rect_f32(start, end, (pixels.0 as f32, pixels.1 as f32), pixels)
 }
 
 pub fn log_evidence_mark(file: &str, anchor: u32, focus: u32) -> EvidenceMark {
@@ -1092,6 +1114,45 @@ mod tests {
             push_note_char(&mut note, 'x');
         }
         assert_eq!(note.chars().count(), 300);
+    }
+
+    #[test]
+    fn letterbox_mapping_respects_aspect_fit_and_bars() {
+        let image = (1024, 768);
+        let viewport = (800.0, 800.0);
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.5), (0.5, 0.5), viewport, image),
+            Some((0, 0, 1024, 768))
+        );
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.5), (0.5, -0.4), viewport, image),
+            None
+        );
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.375), (0.5, 0.0), viewport, image),
+            Some((0, 0, 1024, 384))
+        );
+        assert_eq!(
+            letterbox_rect_f32((-0.25, 0.0), (0.25, 0.25), viewport, image),
+            Some((256, 384, 512, 256))
+        );
+        let pillarbox = (600.0, 800.0);
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.5), (0.5, 0.5), pillarbox, image),
+            Some((0, 0, 1024, 768))
+        );
+        assert_eq!(
+            letterbox_rect_f32((0.0, 0.0), (0.5, 0.5), pillarbox, image),
+            Some((512, 384, 512, 384))
+        );
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.5), (0.5, 0.5), (0.0, 100.0), image),
+            None
+        );
+        assert_eq!(
+            letterbox_rect_f32((-0.5, -0.5), (0.5, 0.5), viewport, (0, 0)),
+            None
+        );
     }
 
     #[test]

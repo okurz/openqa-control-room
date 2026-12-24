@@ -5,6 +5,7 @@ use bevy::picking::hover::HoverMap;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::text::LineBreak;
 use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating};
 
 use crate::assets::{JobData, Jobs};
@@ -363,6 +364,7 @@ fn build_inspect(
                 padding: px(12).all(),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(8),
+                overflow: Overflow::clip(),
                 ..default()
             },
             BackgroundColor(OVERLAY_BG),
@@ -371,6 +373,8 @@ fn build_inspect(
             root.spawn((
                 Node {
                     width: percent(100),
+                    height: px(40),
+                    flex_shrink: 0.0,
                     flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
@@ -426,6 +430,7 @@ fn build_inspect(
             root.spawn((
                 Node {
                     width: percent(100),
+                    height: px(0),
                     flex_grow: 1.0,
                     min_height: px(0),
                     flex_direction: FlexDirection::Row,
@@ -435,28 +440,17 @@ fn build_inspect(
                 Pickable::IGNORE,
             ))
             .with_children(|body| {
+                build_evidence_left(
+                    body,
+                    assets,
+                    job,
+                    inspect.screenshot,
+                    inspect.show_needle,
+                    false,
+                );
                 body.spawn((
                     Node {
-                        width: percent(44),
-                        height: percent(100),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(8),
-                        min_width: px(0),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ))
-                .with_children(|left| {
-                    build_screenshot_panel(left, assets, job, inspect);
-                    if inspect.show_needle {
-                        build_needle_panel(left, assets, job, inspect.screenshot);
-                    }
-                    build_facts_panel(left, assets, job);
-                });
-
-                body.spawn((
-                    Node {
-                        width: percent(56),
+                        width: percent(48),
                         height: percent(100),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(8),
@@ -482,6 +476,7 @@ fn panel_node(height: Val, flex_grow: f32, direction: FlexDirection) -> Node {
         width: percent(100),
         height,
         flex_grow,
+        flex_shrink: 0.0,
         min_height: px(0),
         flex_direction: direction,
         padding: px(8).all(),
@@ -492,42 +487,210 @@ fn panel_node(height: Val, flex_grow: f32, direction: FlexDirection) -> Node {
     }
 }
 
+fn build_evidence_left(
+    parent: &mut ChildSpawnerCommands,
+    assets: &UiAssets,
+    job: &JobData,
+    screenshot_index: usize,
+    show_needle: bool,
+    drag_enabled: bool,
+) {
+    parent
+        .spawn((
+            Node {
+                width: percent(52),
+                height: percent(100),
+                flex_direction: FlexDirection::Column,
+                row_gap: px(8),
+                min_width: px(0),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ))
+        .with_children(|left| {
+            build_screenshot_panel(
+                left,
+                assets,
+                job,
+                screenshot_index,
+                show_needle,
+                drag_enabled,
+            );
+            left.spawn((
+                Node {
+                    width: percent(100),
+                    height: px(0),
+                    flex_grow: 1.0,
+                    min_height: px(0),
+                    flex_direction: FlexDirection::Row,
+                    column_gap: px(8),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ))
+            .with_children(|lower| {
+                if show_needle {
+                    build_needle_panel(lower, assets, job, screenshot_index);
+                }
+                build_facts_panel(lower, assets, job);
+            });
+        });
+}
+
 fn build_screenshot_panel(
     parent: &mut ChildSpawnerCommands,
     assets: &UiAssets,
     job: &JobData,
-    inspect: &InspectState,
+    screenshot_index: usize,
+    show_needle: bool,
+    drag_enabled: bool,
 ) {
     let total = job.screenshots.len();
-    let current = inspect.screenshot.min(total.saturating_sub(1));
+    let current = screenshot_index.min(total.saturating_sub(1));
     parent
         .spawn((
-            panel_node(Val::Px(338.0), 0.0, FlexDirection::Column),
+            panel_node(Val::Px(450.0), 0.0, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
         .with_children(|panel| {
             panel
-                .spawn(Node {
-                    width: percent(100),
-                    flex_grow: 1.0,
-                    min_height: px(0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                })
+                .spawn((
+                    Node {
+                        width: percent(100),
+                        height: px(0),
+                        flex_grow: 1.0,
+                        min_height: px(0),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        overflow: Overflow::clip(),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
                 .with_children(|area| {
                     if let Some(image) = job.screenshots.get(current) {
-                        let (width, height) = fit_size(image.size, 520.0, 272.0);
-                        area.spawn((
-                            ImageNode::new(image.handle.clone()),
-                            Node {
-                                width: px(width),
-                                height: px(height),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ));
+                        let (width, height) = fit_size(image.size, 620.0, 350.0);
+                        if drag_enabled {
+                            area.spawn((
+                                Node {
+                                    width: px(width),
+                                    height: px(height),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::default(),
+                            ))
+                            .observe(
+                                |event: On<PointerDragStart>,
+                                 nodes: Query<&ComputedNode>,
+                                 jobs: Res<Jobs>,
+                                 config: Res<Config>,
+                                 mut state: ResMut<UiState>,
+                                 tasks: Res<TaskQueue>| {
+                                    let Some(pos) = event.hit.position else {
+                                        return;
+                                    };
+                                    let size = nodes
+                                        .get(event.entity)
+                                        .map(|node| {
+                                            let size = node.size();
+                                            (size.x.max(1.0), size.y.max(1.0))
+                                        })
+                                        .unwrap_or((1.0, 1.0));
+                                    handle_action(
+                                        UiAction::DragStart {
+                                            pos: (pos.x, pos.y),
+                                            size,
+                                        },
+                                        &jobs,
+                                        &config,
+                                        &mut state,
+                                        &tasks,
+                                    );
+                                },
+                            )
+                            .observe(
+                                |event: On<PointerDrag>,
+                                 jobs: Res<Jobs>,
+                                 config: Res<Config>,
+                                 mut state: ResMut<UiState>,
+                                 tasks: Res<TaskQueue>| {
+                                    let distance = event.distance;
+                                    handle_action(
+                                        UiAction::DragUpdate {
+                                            distance: (distance.x, distance.y),
+                                        },
+                                        &jobs,
+                                        &config,
+                                        &mut state,
+                                        &tasks,
+                                    );
+                                },
+                            )
+                            .observe(
+                                |event: On<PointerDragEnd>,
+                                 nodes: Query<&ComputedNode>,
+                                 jobs: Res<Jobs>,
+                                 config: Res<Config>,
+                                 mut state: ResMut<UiState>,
+                                 tasks: Res<TaskQueue>| {
+                                    let _ = event.distance;
+                                    let size = nodes
+                                        .get(event.entity)
+                                        .map(|node| {
+                                            let size = node.size();
+                                            (size.x.max(1.0), size.y.max(1.0))
+                                        })
+                                        .unwrap_or((1.0, 1.0));
+                                    handle_action(
+                                        UiAction::DragEnd { size },
+                                        &jobs,
+                                        &config,
+                                        &mut state,
+                                        &tasks,
+                                    );
+                                },
+                            )
+                            .with_children(|frame| {
+                                frame.spawn((
+                                    ImageNode::new(image.handle.clone()),
+                                    Node {
+                                        width: percent(100),
+                                        height: percent(100),
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                                frame.spawn((
+                                    DragRectOverlay,
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        left: percent(0),
+                                        top: percent(0),
+                                        width: percent(0),
+                                        height: percent(0),
+                                        display: Display::None,
+                                        border: px(2).all(),
+                                        ..default()
+                                    },
+                                    BackgroundColor(Color::srgba(1.0, 0.3, 0.1, 0.3)),
+                                    BorderColor::all(Color::srgb(1.0, 0.85, 0.2)),
+                                    Pickable::IGNORE,
+                                ));
+                            });
+                        } else {
+                            area.spawn((
+                                ImageNode::new(image.handle.clone()),
+                                Node {
+                                    width: px(width),
+                                    height: px(height),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ));
+                        }
                     } else {
                         spawn_label(area, assets, "No screenshot", 18.0, TEXT_DIM);
                     }
@@ -537,7 +700,8 @@ fn build_screenshot_panel(
                     Node {
                         width: percent(100),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(4),
+                        flex_shrink: 0.0,
+                        row_gap: px(3),
                         ..default()
                     },
                     Pickable::IGNORE,
@@ -581,7 +745,7 @@ fn build_screenshot_panel(
                                 assets,
                                 "Needle [N]",
                                 UiAction::ToggleNeedle,
-                                inspect.show_needle,
+                                show_needle,
                             );
                         });
                     let file = job
@@ -610,54 +774,65 @@ fn build_needle_panel(
     let needle_index = needle_for_screenshot(&job.snapshot, screenshot_index);
     parent
         .spawn((
-            panel_node(Val::Px(142.0), 0.0, FlexDirection::Row),
+            Node {
+                width: percent(36),
+                height: percent(100),
+                flex_shrink: 0.0,
+                flex_direction: FlexDirection::Column,
+                padding: px(8).all(),
+                border: px(1).all(),
+                border_radius: BorderRadius::all(px(5)),
+                row_gap: px(4),
+                overflow: Overflow::clip(),
+                ..default()
+            },
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
         .with_children(|panel| {
-            panel
-                .spawn(Node {
-                    flex_direction: FlexDirection::Column,
-                    row_gap: px(4),
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                })
-                .with_children(|info| {
-                    if let Some(index) = needle_index {
-                        let file = job
-                            .snapshot
-                            .needle_images
-                            .get(index)
-                            .cloned()
-                            .unwrap_or_default();
-                        spawn_label(info, assets, "NEEDLE", 14.0, TEXT_ACCENT);
-                        spawn_label(info, assets, file, 12.0, TEXT_DIM);
-                    } else {
-                        spawn_label(info, assets, "No needle image", 14.0, TEXT_DIM);
-                    }
-                });
-            if let Some(index) = needle_index
-                && let Some(image) = job.needles.get(index)
-            {
-                let (width, height) = fit_size(image.size, 240.0, 118.0);
+            spawn_label(panel, assets, "NEEDLE", 14.0, TEXT_ACCENT);
+            if let Some(index) = needle_index {
+                let file = job
+                    .snapshot
+                    .needle_images
+                    .get(index)
+                    .cloned()
+                    .unwrap_or_default();
+                spawn_label(
+                    panel,
+                    assets,
+                    wrap_text(&file, 24).join("\n"),
+                    11.5,
+                    TEXT_DIM,
+                );
                 panel
                     .spawn(Node {
+                        width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
+                        min_height: px(0),
                         align_items: AlignItems::Center,
-                        justify_content: JustifyContent::FlexEnd,
+                        justify_content: JustifyContent::Center,
+                        overflow: Overflow::clip(),
                         ..default()
                     })
                     .with_children(|area| {
-                        area.spawn((
-                            ImageNode::new(image.handle.clone()),
-                            Node {
-                                width: px(width),
-                                height: px(height),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ));
+                        if let Some(image) = job.needles.get(index) {
+                            let (width, height) = fit_size(image.size, 210.0, 160.0);
+                            area.spawn((
+                                ImageNode::new(image.handle.clone()),
+                                Node {
+                                    width: px(width),
+                                    height: px(height),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ));
+                        }
                     });
+            } else {
+                spawn_label(panel, assets, "No needle image", 13.0, TEXT_DIM);
             }
         });
 }
@@ -665,7 +840,21 @@ fn build_needle_panel(
 fn build_facts_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, job: &JobData) {
     parent
         .spawn((
-            panel_node(Val::Auto, 1.0, FlexDirection::Column),
+            Node {
+                width: px(0),
+                height: percent(100),
+                flex_grow: 1.0,
+                flex_basis: px(0),
+                min_width: px(0),
+                min_height: px(0),
+                flex_direction: FlexDirection::Column,
+                padding: px(8).all(),
+                border: px(1).all(),
+                border_radius: BorderRadius::all(px(5)),
+                row_gap: px(4),
+                overflow: Overflow::clip(),
+                ..default()
+            },
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -676,6 +865,7 @@ fn build_facts_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, job: 
                     ScrollPane(PaneKind::Facts),
                     Node {
                         width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
@@ -687,10 +877,11 @@ fn build_facts_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, job: 
                 ))
                 .with_children(|scroll| {
                     for (key, value) in fact_rows(&job.snapshot) {
-                        let text = wrap_text(&format!("{key}: {value}"), 46).join("\n");
+                        let text = wrap_text(&format!("{key}: {value}"), 44).join("\n");
                         scroll.spawn((
                             Text::new(text),
-                            text_font(assets, 14.0),
+                            TextLayout::new(Justify::Left, LineBreak::NoWrap),
+                            text_font(assets, 13.5),
                             TextColor(if key == "Result" || key == "Novelty" {
                                 TEXT_MAIN
                             } else {
@@ -884,6 +1075,7 @@ fn build_judge(
                 padding: px(12).all(),
                 flex_direction: FlexDirection::Column,
                 row_gap: px(8),
+                overflow: Overflow::clip(),
                 ..default()
             },
             BackgroundColor(OVERLAY_BG),
@@ -892,6 +1084,8 @@ fn build_judge(
             root.spawn((
                 Node {
                     width: percent(100),
+                    height: px(40),
+                    flex_shrink: 0.0,
                     flex_direction: FlexDirection::Row,
                     justify_content: JustifyContent::SpaceBetween,
                     align_items: AlignItems::Center,
@@ -942,6 +1136,7 @@ fn build_judge(
             root.spawn((
                 Node {
                     width: percent(100),
+                    height: px(0),
                     flex_grow: 1.0,
                     min_height: px(0),
                     flex_direction: FlexDirection::Row,
@@ -951,28 +1146,20 @@ fn build_judge(
                 Pickable::IGNORE,
             ))
             .with_children(|body| {
-                body.spawn((
-                    Node {
-                        width: percent(44),
-                        height: percent(100),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(8),
-                        min_width: px(0),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ))
-                .with_children(|left| {
-                    build_judge_screenshot_panel(left, assets, job, judge);
-                    if judge.show_needle {
-                        build_needle_panel(left, assets, job, judge.screenshot);
-                    }
-                    build_facts_panel(left, assets, job);
-                });
+                let drag_enabled = judge.complete.is_none()
+                    && matches!(judge.session.phase(), Phase::MarkEvidence);
+                build_evidence_left(
+                    body,
+                    assets,
+                    job,
+                    judge.screenshot,
+                    judge.show_needle,
+                    drag_enabled,
+                );
 
                 body.spawn((
                     Node {
-                        width: percent(56),
+                        width: percent(48),
                         height: percent(100),
                         flex_direction: FlexDirection::Column,
                         row_gap: px(8),
@@ -1017,225 +1204,6 @@ fn phase_name(judge: &JudgeState) -> String {
         Phase::Complete => "JUDGMENT RECORDED".to_string(),
         Phase::Skipped => "SKIPPED".to_string(),
     }
-}
-
-fn build_judge_screenshot_panel(
-    parent: &mut ChildSpawnerCommands,
-    assets: &UiAssets,
-    job: &JobData,
-    judge: &JudgeState,
-) {
-    let total = job.screenshots.len();
-    let current = judge.screenshot.min(total.saturating_sub(1));
-    let marking = matches!(judge.session.phase(), Phase::MarkEvidence) && judge.complete.is_none();
-    parent
-        .spawn((
-            panel_node(Val::Px(360.0), 0.0, FlexDirection::Column),
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(PANEL_BORDER),
-        ))
-        .with_children(|panel| {
-            panel
-                .spawn(Node {
-                    width: percent(100),
-                    flex_grow: 1.0,
-                    min_height: px(0),
-                    align_items: AlignItems::Center,
-                    justify_content: JustifyContent::Center,
-                    ..default()
-                })
-                .with_children(|area| {
-                    if let Some(image) = job.screenshots.get(current) {
-                        let (width, height) = fit_size(image.size, 520.0, 300.0);
-                        if marking {
-                            area.spawn((
-                                Node {
-                                    width: px(width),
-                                    height: px(height),
-                                    ..default()
-                                },
-                                Pickable::default(),
-                            ))
-                            .observe(
-                                |event: On<PointerDragStart>,
-                                 nodes: Query<&ComputedNode>,
-                                 jobs: Res<Jobs>,
-                                 config: Res<Config>,
-                                 mut state: ResMut<UiState>,
-                                 tasks: Res<TaskQueue>| {
-                                    let Some(pos) = event.hit.position else {
-                                        return;
-                                    };
-                                    let size = nodes
-                                        .get(event.entity)
-                                        .map(|node| {
-                                            let size = node.size();
-                                            (size.x.max(1.0), size.y.max(1.0))
-                                        })
-                                        .unwrap_or((1.0, 1.0));
-                                    handle_action(
-                                        UiAction::DragStart {
-                                            pos: (pos.x, pos.y),
-                                            size,
-                                        },
-                                        &jobs,
-                                        &config,
-                                        &mut state,
-                                        &tasks,
-                                    );
-                                },
-                            )
-                            .observe(
-                                |event: On<PointerDrag>,
-                                 jobs: Res<Jobs>,
-                                 config: Res<Config>,
-                                 mut state: ResMut<UiState>,
-                                 tasks: Res<TaskQueue>| {
-                                    let distance = event.distance;
-                                    handle_action(
-                                        UiAction::DragUpdate {
-                                            distance: (distance.x, distance.y),
-                                        },
-                                        &jobs,
-                                        &config,
-                                        &mut state,
-                                        &tasks,
-                                    );
-                                },
-                            )
-                            .observe(
-                                |event: On<PointerDragEnd>,
-                                 nodes: Query<&ComputedNode>,
-                                 jobs: Res<Jobs>,
-                                 config: Res<Config>,
-                                 mut state: ResMut<UiState>,
-                                 tasks: Res<TaskQueue>| {
-                                    let _ = event.distance;
-                                    let size = nodes
-                                        .get(event.entity)
-                                        .map(|node| {
-                                            let size = node.size();
-                                            (size.x.max(1.0), size.y.max(1.0))
-                                        })
-                                        .unwrap_or((1.0, 1.0));
-                                    handle_action(
-                                        UiAction::DragEnd { size },
-                                        &jobs,
-                                        &config,
-                                        &mut state,
-                                        &tasks,
-                                    );
-                                },
-                            )
-                            .with_children(|frame| {
-                                frame.spawn((
-                                    ImageNode::new(image.handle.clone()),
-                                    Node {
-                                        width: percent(100),
-                                        height: percent(100),
-                                        ..default()
-                                    },
-                                    Pickable::IGNORE,
-                                ));
-                                frame.spawn((
-                                    DragRectOverlay,
-                                    Node {
-                                        position_type: PositionType::Absolute,
-                                        left: percent(0),
-                                        top: percent(0),
-                                        width: percent(0),
-                                        height: percent(0),
-                                        display: Display::None,
-                                        border: px(2).all(),
-                                        ..default()
-                                    },
-                                    BackgroundColor(Color::srgba(1.0, 0.3, 0.1, 0.3)),
-                                    BorderColor::all(Color::srgb(1.0, 0.85, 0.2)),
-                                    Pickable::IGNORE,
-                                ));
-                            });
-                        } else {
-                            area.spawn((
-                                ImageNode::new(image.handle.clone()),
-                                Node {
-                                    width: px(width),
-                                    height: px(height),
-                                    ..default()
-                                },
-                                Pickable::IGNORE,
-                            ));
-                        }
-                    } else {
-                        spawn_label(area, assets, "No screenshot", 18.0, TEXT_DIM);
-                    }
-                });
-            panel
-                .spawn((
-                    Node {
-                        width: percent(100),
-                        flex_direction: FlexDirection::Column,
-                        row_gap: px(4),
-                        ..default()
-                    },
-                    Pickable::IGNORE,
-                ))
-                .with_children(|controls| {
-                    controls
-                        .spawn((
-                            Node {
-                                width: percent(100),
-                                flex_direction: FlexDirection::Row,
-                                align_items: AlignItems::Center,
-                                column_gap: px(8),
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
-                        .with_children(|row| {
-                            spawn_button(
-                                row,
-                                assets,
-                                "< Prev [←]",
-                                UiAction::CycleScreenshot(-1),
-                                false,
-                            );
-                            spawn_label(
-                                row,
-                                assets,
-                                format!("{} / {}", if total == 0 { 0 } else { current + 1 }, total),
-                                13.0,
-                                TEXT_DIM,
-                            );
-                            spawn_button(
-                                row,
-                                assets,
-                                "Next [→]",
-                                UiAction::CycleScreenshot(1),
-                                false,
-                            );
-                            spawn_button(
-                                row,
-                                assets,
-                                "Needle [N]",
-                                UiAction::ToggleNeedle,
-                                judge.show_needle,
-                            );
-                        });
-                    let file = job
-                        .screenshots
-                        .get(current)
-                        .map(|image| {
-                            image
-                                .file
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or(&image.file)
-                                .to_string()
-                        })
-                        .unwrap_or_else(|| "no screenshot".to_string());
-                    spawn_label(controls, assets, file, 12.0, TEXT_DIM);
-                });
-        });
 }
 
 fn build_phase_card(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: &JudgeState) {
@@ -1613,7 +1581,7 @@ fn build_judge_log_panel(
 fn build_llm_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: &JudgeState) {
     parent
         .spawn((
-            panel_node(Val::Percent(34.0), 0.0, FlexDirection::Column),
+            panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -1630,6 +1598,7 @@ fn build_llm_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: 
                     ScrollPane(PaneKind::Reveal),
                     Node {
                         width: percent(100),
+                        height: px(0),
                         flex_grow: 1.0,
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
@@ -1662,7 +1631,7 @@ fn build_llm_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: 
 fn build_rating_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: &JudgeState) {
     parent
         .spawn((
-            panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
+            panel_node(Val::Px(0.0), 1.3, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))

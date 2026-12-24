@@ -9,6 +9,7 @@ pub enum ViewKind {
     Question,
     Reveal,
     Complete,
+    Marked,
 }
 
 #[derive(Debug, Parser, Clone)]
@@ -124,6 +125,17 @@ mod tests {
         assert_eq!(
             Config::from_args(&complete, "alice".to_string()).view,
             ViewKind::Complete
+        );
+        let marked = parse(&[
+            "control-room-game",
+            "--screenshot",
+            "/tmp/out.png",
+            "--view",
+            "marked",
+        ]);
+        assert_eq!(
+            Config::from_args(&marked, "alice".to_string()).view,
+            ViewKind::Marked
         );
         assert_eq!(config.job, Some(6425244));
         let demo = parse(&["control-room-game", "--demo"]);
