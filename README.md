@@ -51,9 +51,10 @@ a green beacon, and alarm states show rotating red beams and lights. Additional
 effects include dust motes, light shafts, bloom, vignette and fog. UI panels
 keep their opaque backgrounds and readable text.
 
-`tools/trailer.sh` builds the release game, records the 72 s scripted trailer
+`tools/trailer.sh` builds the release game, records the 75 s scripted trailer
 with in-game captions and smooth zoom/pan over the screenshot, earlier log
-line, needle, dependency popup, LLM text and dossier, synthesized
+line, needle, dependency popup, LLM text and dossier, shows the evidence
+rectangle grow and confirm over the loading screen, uses synthesized
 soundtrack/effects cues, encodes `data/video/control-room-trailer.mp4` with
 libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus three
 full-size room frames to `/tmp/opencode/trailer-frames/`.

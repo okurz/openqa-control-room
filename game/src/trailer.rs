@@ -20,20 +20,21 @@ use crate::ui::{UiAssets, UiZoomRoot};
 use crate::world::{FireIgnition, FirstPersonCamera, LightingDimmer, machine_positions};
 
 pub const TRAILER_FPS: u32 = 30;
-pub const TRAILER_SECONDS: f32 = 72.0;
+pub const TRAILER_SECONDS: f32 = 75.0;
 
-const CAPTIONS: [&str; 8] = [
+const CAPTIONS: [&str; 9] = [
     "Every fire is a failed openQA job.",
     "An LLM already investigates them. How often is it right?",
     "You are the investigator.",
     "The LLM blamed the last step. The trouble started earlier.",
+    "A dependency conflict nobody noticed: the needle matched while still loading.",
     "Judge blind. Mark your evidence.",
     "Then see what the machine said.",
     "Product defect? Sound the alarm.",
     "Your judgments can show where the investigator fails - and make it better.\nopenQA Control Room - prototype. Play a few cases.\n\ngithub.com/okurz/openqa-control-room\nmake fetch && make run",
 ];
 
-const CAPTION_STARTS: [f32; 8] = [0.0, 10.0, 20.0, 32.0, 43.0, 52.0, 58.0, 66.0];
+const CAPTION_STARTS: [f32; 9] = [0.0, 9.0, 18.0, 26.0, 34.0, 45.0, 57.0, 63.0, 69.0];
 
 #[derive(Clone, Copy)]
 struct ZoomShot {
@@ -48,10 +49,10 @@ const IDENTITY_ZOOM: ZoomShot = ZoomShot {
     scale: 1.0,
 };
 
-const ZOOM_KEYS: [(f32, ZoomShot); 10] = [
+const ZOOM_KEYS: [(f32, ZoomShot); 11] = [
     (0.0, IDENTITY_ZOOM),
     (
-        21.4,
+        18.35,
         ZoomShot {
             focus: Vec2::new(505.0, 340.0),
             target: Vec2::new(960.0, 440.0),
@@ -59,7 +60,7 @@ const ZOOM_KEYS: [(f32, ZoomShot); 10] = [
         },
     ),
     (
-        32.0,
+        21.0,
         ZoomShot {
             focus: Vec2::new(1300.0, 305.0),
             target: Vec2::new(960.0, 405.0),
@@ -67,7 +68,7 @@ const ZOOM_KEYS: [(f32, ZoomShot); 10] = [
         },
     ),
     (
-        37.4,
+        26.1,
         ZoomShot {
             focus: Vec2::new(505.0, 340.0),
             target: Vec2::new(960.0, 440.0),
@@ -75,39 +76,40 @@ const ZOOM_KEYS: [(f32, ZoomShot); 10] = [
         },
     ),
     (
-        40.2,
+        34.15,
         ZoomShot {
-            focus: Vec2::new(498.0, 282.0),
+            focus: Vec2::new(497.0, 231.0),
             target: Vec2::new(960.0, 420.0),
             scale: 2.8,
         },
     ),
     (
-        43.8,
+        45.1,
         ZoomShot {
             focus: Vec2::new(505.0, 340.0),
             target: Vec2::new(960.0, 440.0),
             scale: 1.6,
         },
     ),
+    (52.15, IDENTITY_ZOOM),
     (
-        53.2,
+        57.3,
         ZoomShot {
             focus: Vec2::new(1290.0, 230.0),
             target: Vec2::new(960.0, 430.0),
             scale: 2.1,
         },
     ),
-    (58.4, IDENTITY_ZOOM),
+    (63.0, IDENTITY_ZOOM),
     (
-        62.4,
+        66.0,
         ZoomShot {
             focus: Vec2::new(1400.0, 240.0),
             target: Vec2::new(960.0, 430.0),
             scale: 1.65,
         },
     ),
-    (66.0, IDENTITY_ZOOM),
+    (69.0, IDENTITY_ZOOM),
 ];
 
 fn zoom_at(time: f32) -> ZoomShot {
@@ -155,6 +157,9 @@ pub struct TrailerState {
     pub job_index: usize,
     pub module_index: usize,
     pub step_index: usize,
+    pub resolve_step2_index: usize,
+    pub payoff_module_index: usize,
+    pub payoff_step_index: usize,
     pub drama_jobs: [usize; 3],
     pub warmup: u32,
     pub time: f32,
@@ -176,6 +181,9 @@ impl Default for TrailerState {
             job_index: 0,
             module_index: 0,
             step_index: 0,
+            resolve_step2_index: 0,
+            payoff_module_index: 0,
+            payoff_step_index: 0,
             drama_jobs: [0, 0, 0],
             warmup: 0,
             time: 0.0,
@@ -190,7 +198,7 @@ pub fn caption_at(time: f32) -> (&'static str, bool) {
             index = candidate;
         }
     }
-    (CAPTIONS[index], index == 7)
+    (CAPTIONS[index], index == 8)
 }
 
 fn smoothstep(edge0: f32, edge1: f32, value: f32) -> f32 {
@@ -250,11 +258,29 @@ pub fn setup_trailer(
             .iter()
             .position(|module| module.name == "resolve_dependency_issues")
             .unwrap_or(0);
+        trailer.payoff_module_index = modules
+            .iter()
+            .position(|module| module.name == "installation_overview")
+            .unwrap_or(trailer.module_index);
         trailer.step_index = job
             .timeline
             .iter()
             .position(|step| step.module_index == trailer.module_index)
             .unwrap_or(0);
+        trailer.resolve_step2_index = job
+            .timeline
+            .iter()
+            .position(|step| {
+                step.module_index == trailer.module_index && step.detail.num == Some(2)
+            })
+            .unwrap_or(trailer.step_index);
+        trailer.payoff_step_index = job
+            .timeline
+            .iter()
+            .position(|step| {
+                step.module_index == trailer.payoff_module_index && step.detail.num == Some(5)
+            })
+            .unwrap_or(trailer.step_index);
     }
     let len = jobs.len().max(1);
     let row = trailer.job_index / crate::world::MACHINE_COLUMNS;
@@ -370,7 +396,11 @@ fn update_caption(
         if text.0 != caption {
             text.0 = caption.to_string();
         }
-        let size = if end_card { 34.0 } else { 40.0 };
+        let size = if end_card || caption.chars().count() > 60 {
+            34.0
+        } else {
+            40.0
+        };
         if font.font_size != FontSize::Px(size) {
             font.font_size = FontSize::Px(size);
         }
@@ -406,7 +436,7 @@ fn apply_script(
     tasks: &TaskQueue,
     trailer: &mut TrailerState,
 ) {
-    if once(trailer, "open_inspect", 21.0, time) {
+    if once(trailer, "open_inspect", 18.0, time) {
         handle_action(
             UiAction::OpenInspect(trailer.job_index),
             jobs,
@@ -415,7 +445,7 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "select_module", 21.1, time) {
+    if once(trailer, "select_module", 18.05, time) {
         handle_action(
             UiAction::SelectModule(trailer.module_index),
             jobs,
@@ -424,38 +454,65 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "needle_on", 36.8, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+    if once(trailer, "needle_on", 26.0, time) && matches!(state.overlay, Overlay::Inspect(_)) {
         handle_action(UiAction::ToggleNeedle, jobs, config, state, tasks);
     }
-    if once(trailer, "select_step_next", 39.5, time) && matches!(state.overlay, Overlay::Inspect(_))
-    {
+    if once(trailer, "payoff_step", 34.0, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+        if matches!(&state.overlay, Overlay::Inspect(inspect) if inspect.show_needle) {
+            handle_action(UiAction::ToggleNeedle, jobs, config, state, tasks);
+        }
         handle_action(
-            UiAction::SelectStep(trailer.step_index + 1),
+            UiAction::SelectModule(trailer.payoff_module_index),
+            jobs,
+            config,
+            state,
+            tasks,
+        );
+        handle_action(
+            UiAction::SelectStep(trailer.payoff_step_index),
             jobs,
             config,
             state,
             tasks,
         );
     }
-    if once(trailer, "start_judging", 43.0, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+    if once(trailer, "judge_module", 45.0, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+        handle_action(
+            UiAction::SelectModule(trailer.module_index),
+            jobs,
+            config,
+            state,
+            tasks,
+        );
+    }
+    if once(trailer, "judge_step", 45.02, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+        handle_action(
+            UiAction::SelectStep(trailer.resolve_step2_index),
+            jobs,
+            config,
+            state,
+            tasks,
+        );
+    }
+    if once(trailer, "start_judging", 45.1, time) && matches!(state.overlay, Overlay::Inspect(_)) {
         handle_action(UiAction::StartJudging, jobs, config, state, tasks);
     }
-    if once(trailer, "needle_off", 43.2, time)
+    if once(trailer, "needle_off", 45.15, time)
         && matches!(&state.overlay, Overlay::Judge(judge) if judge.show_needle)
     {
         handle_action(UiAction::ToggleNeedle, jobs, config, state, tasks);
     }
-    if once(trailer, "answer_no", 44.0, time) {
+    if once(trailer, "answer_no", 45.8, time) {
         handle_action(UiAction::AnswerQuestion(false), jobs, config, state, tasks);
     }
-    if once(trailer, "answer_yes", 44.6, time) {
+    if once(trailer, "answer_yes", 46.2, time) {
         handle_action(UiAction::AnswerQuestion(true), jobs, config, state, tasks);
     }
-    if once(trailer, "drag_start", 45.3, time) {
+    if once(trailer, "drag_start", 47.0, time) {
         handle_action(
             UiAction::DragStart {
-                pos: (-0.16, -0.08),
-                size: (900.0, 620.0),
+                pos: (-0.26, -0.24),
+                size: (1024.0, 768.0),
             },
             jobs,
             config,
@@ -465,12 +522,12 @@ fn apply_script(
         trailer.drag_start = Some(time);
     }
     if let Some(start) = trailer.drag_start {
-        let progress = ((time - start) / 1.5).clamp(0.0, 1.0);
+        let progress = ((time - start) / 1.8).clamp(0.0, 1.0);
         let eased = progress * progress * (3.0 - 2.0 * progress);
-        if time < 46.8 {
+        if time < 52.0 {
             handle_action(
                 UiAction::DragUpdate {
-                    distance: (360.0 * eased, 210.0 * eased),
+                    distance: (614.0 * eased, 538.0 * eased),
                 },
                 jobs,
                 config,
@@ -479,10 +536,10 @@ fn apply_script(
             );
         }
     }
-    if once(trailer, "drag_end", 46.8, time) {
+    if once(trailer, "drag_end", 52.0, time) {
         handle_action(
             UiAction::DragEnd {
-                size: (900.0, 620.0),
+                size: (1024.0, 768.0),
             },
             jobs,
             config,
@@ -491,7 +548,7 @@ fn apply_script(
         );
         trailer.drag_start = None;
     }
-    if once(trailer, "severity", 52.2, time) {
+    if once(trailer, "severity", 57.0, time) {
         handle_action(
             UiAction::ChooseSeverity(Severity::NonCritical),
             jobs,
@@ -500,10 +557,10 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "reveal", 52.8, time) {
+    if once(trailer, "reveal", 57.2, time) {
         handle_action(UiAction::Reveal, jobs, config, state, tasks);
     }
-    if once(trailer, "rating_cause", 53.3, time) {
+    if once(trailer, "rating_cause", 58.0, time) {
         let choice = if judge_matches_llm(state) {
             CauseChoice::AgreeWithLlm
         } else {
@@ -515,7 +572,7 @@ fn apply_script(
         };
         handle_action(UiAction::ChooseCause(choice), jobs, config, state, tasks);
     }
-    if once(trailer, "rating_bisect", 53.7, time) {
+    if once(trailer, "rating_bisect", 58.5, time) {
         handle_action(
             UiAction::SetBisect(GateRating::Right),
             jobs,
@@ -524,7 +581,7 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "rating_restart", 54.1, time) {
+    if once(trailer, "rating_restart", 59.0, time) {
         handle_action(
             UiAction::SetRestart(GateRating::Wrong),
             jobs,
@@ -533,7 +590,7 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "rating_reasons", 54.5, time) {
+    if once(trailer, "rating_reasons", 59.5, time) {
         handle_action(
             UiAction::SetReasons(ReasonRating::Grounded),
             jobs,
@@ -542,7 +599,7 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "drama_outcomes", 58.0, time) {
+    if once(trailer, "drama_outcomes", 63.0, time) {
         for _ in 0..3 {
             if !matches!(state.overlay, Overlay::None) {
                 handle_action(UiAction::CloseOverlay, jobs, config, state, tasks);
@@ -564,12 +621,12 @@ fn apply_script(
         state.pending_sounds.push(SoundEffect::Smoke);
         state.dirty = true;
     }
-    if once(trailer, "open_dossier", 61.5, time) && matches!(state.overlay, Overlay::None) {
+    if once(trailer, "open_dossier", 65.5, time) && matches!(state.overlay, Overlay::None) {
         handle_action(UiAction::ToggleDossier, jobs, config, state, tasks);
         state.status.clear();
         state.dirty = true;
     }
-    if once(trailer, "end_card", 66.0, time) {
+    if once(trailer, "end_card", 69.0, time) {
         if matches!(state.overlay, Overlay::Dossier) {
             handle_action(UiAction::ToggleDossier, jobs, config, state, tasks);
         }
@@ -583,11 +640,11 @@ fn scene_two_pose(u: f32) -> (Vec3, Vec3) {
     let position = Vec3::new(
         1.8 + 0.55 * (u * 2.0 * PI).sin(),
         2.0 + 0.35 * (u * PI).sin(),
-        16.0 - 29.0 * u,
+        16.0 - 19.0 * u,
     );
     let look = Vec3::new(
-        position.x + 4.2 * (u * PI).sin() - 1.0,
-        1.55,
+        position.x + 4.2 * (u * PI).sin() - 0.8,
+        1.65 + 0.25 * u,
         position.z - 5.5,
     );
     (position, look)
@@ -626,29 +683,23 @@ fn apply_camera(
         .map(|position| Vec3::new(position[0], 1.85, position[2] + 0.35))
         .unwrap_or(Vec3::new(0.0, 1.8, 0.0));
     let (drama_position, drama_look) = drama_pose(jobs, trailer.drama_jobs);
-    let (position, look) = if time < 10.0 {
-        let u = (time / 10.0).clamp(0.0, 1.0);
+    let (position, look) = if time < 9.0 {
+        let u = (time / 9.0).clamp(0.0, 1.0);
         let position = Vec3::new(1.4 * (u * PI).sin(), 2.45 - 0.35 * u, 17.2 - 3.4 * u);
         let look = Vec3::new(0.0, 1.6 + 0.15 * u, -3.0);
         (position, look)
-    } else if time < 20.0 {
-        let u = ((time - 10.0) / 10.0).clamp(0.0, 1.0);
+    } else if time < 18.0 {
+        let u = ((time - 9.0) / 8.2).clamp(0.0, 1.0);
         scene_two_pose(u)
-    } else if time < 58.0 {
-        let (end_position, end_look) = scene_two_pose(1.0);
-        let blend = smoothstep(20.0, 21.4, time);
-        let position = lerp_vec3(end_position, job_position, blend);
-        let look = lerp_vec3(end_look, job_look, blend);
-        (position, look)
-    } else if time < 66.0 {
-        let blend = smoothstep(58.0, 59.5, time);
-        let start_position = job_position;
-        let start_look = job_look;
-        let position = lerp_vec3(start_position, drama_position, blend);
-        let look = lerp_vec3(start_look, drama_look, blend);
+    } else if time < 63.0 {
+        (job_position, job_look)
+    } else if time < 69.0 {
+        let blend = smoothstep(63.0, 64.5, time);
+        let position = lerp_vec3(job_position, drama_position, blend);
+        let look = lerp_vec3(job_look, drama_look, blend);
         (position, look)
     } else {
-        let u = ((time - 66.0) / (TRAILER_SECONDS - 66.0)).clamp(0.0, 1.0);
+        let u = ((time - 69.0) / (TRAILER_SECONDS - 69.0)).clamp(0.0, 1.0);
         let position = Vec3::new(3.5 * (u * PI * 0.8).sin(), 3.0 - 0.4 * u, 16.8 - 2.0 * u);
         let look = Vec3::new(0.0, 1.55, -2.0);
         (position, look)
@@ -699,7 +750,7 @@ pub fn trailer_drive(
         }
     }
     dimmer.level = if time < 20.0 {
-        0.14 + 0.86 * smoothstep(0.5, 9.5, time)
+        0.14 + 0.86 * smoothstep(0.5, 8.8, time)
     } else {
         1.0
     };
@@ -832,24 +883,25 @@ fn write_trailer_audio(dir: &Path) -> std::io::Result<(f32, f32)> {
     for (index, sample) in music.samples.iter().take(total).enumerate() {
         samples[index] += sample * 0.82;
     }
-    let cues: [(f32, SoundEffect, f32); 17] = [
+    let cues = [
         (0.45, SoundEffect::FireCrackle, 0.9),
-        (2.5, SoundEffect::FireCrackle, 0.8),
-        (4.7, SoundEffect::FireCrackle, 0.85),
-        (6.9, SoundEffect::FireCrackle, 0.8),
-        (9.0, SoundEffect::FireCrackle, 0.75),
-        (21.0, SoundEffect::InspectOpen, 1.0),
-        (21.1, SoundEffect::Button, 0.7),
-        (36.8, SoundEffect::Button, 0.8),
-        (39.5, SoundEffect::Button, 0.8),
-        (43.0, SoundEffect::Button, 0.8),
-        (46.8, SoundEffect::EvidenceMark, 1.1),
-        (52.2, SoundEffect::Button, 0.8),
-        (52.8, SoundEffect::Reveal, 1.0),
-        (58.05, SoundEffect::FireOut, 1.1),
-        (58.1, SoundEffect::Alarm, 1.0),
-        (58.15, SoundEffect::Smoke, 0.9),
-        (61.5, SoundEffect::Achievement, 1.0),
+        (2.2, SoundEffect::FireCrackle, 0.8),
+        (3.9, SoundEffect::FireCrackle, 0.85),
+        (5.5, SoundEffect::FireCrackle, 0.8),
+        (7.0, SoundEffect::FireCrackle, 0.75),
+        (8.2, SoundEffect::FireCrackle, 0.7),
+        (18.0, SoundEffect::InspectOpen, 1.0),
+        (18.05, SoundEffect::Button, 0.7),
+        (26.0, SoundEffect::Button, 0.8),
+        (34.0, SoundEffect::Button, 0.8),
+        (45.1, SoundEffect::Button, 0.8),
+        (52.0, SoundEffect::EvidenceMark, 1.1),
+        (57.0, SoundEffect::Button, 0.8),
+        (57.2, SoundEffect::Reveal, 1.0),
+        (63.05, SoundEffect::FireOut, 1.1),
+        (63.1, SoundEffect::Alarm, 1.0),
+        (63.15, SoundEffect::Smoke, 0.9),
+        (65.5, SoundEffect::Achievement, 1.0),
     ];
     for (time, effect, gain) in cues {
         let effect_buffer = synthesize_effect(effect, 1.0);
@@ -891,13 +943,19 @@ mod tests {
     #[test]
     fn captions_match_storyboard_times_and_text() {
         assert_eq!(caption_at(0.0), (CAPTIONS[0], false));
-        assert_eq!(caption_at(11.0), (CAPTIONS[1], false));
-        assert_eq!(caption_at(25.0), (CAPTIONS[2], false));
-        assert_eq!(caption_at(35.0), (CAPTIONS[3], false));
-        assert_eq!(caption_at(45.0), (CAPTIONS[4], false));
-        assert_eq!(caption_at(55.0), (CAPTIONS[5], false));
+        assert_eq!(caption_at(10.0), (CAPTIONS[1], false));
+        assert_eq!(caption_at(20.0), (CAPTIONS[2], false));
+        assert_eq!(caption_at(30.0), (CAPTIONS[3], false));
+        assert_eq!(caption_at(40.0), (CAPTIONS[4], false));
+        assert!(
+            caption_at(40.0)
+                .0
+                .contains("dependency conflict nobody noticed")
+        );
+        assert_eq!(caption_at(50.0), (CAPTIONS[5], false));
         assert_eq!(caption_at(60.0), (CAPTIONS[6], false));
-        let (end, end_card) = caption_at(70.0);
+        assert_eq!(caption_at(65.0), (CAPTIONS[7], false));
+        let (end, end_card) = caption_at(72.0);
         assert!(end_card);
         assert!(end.contains(
             "Your judgments can show where the investigator fails - and make it better."
@@ -907,7 +965,8 @@ mod tests {
         assert!(end.contains("make fetch && make run"));
         assert_eq!(zoom_at(0.0).scale, 1.0);
         assert!(zoom_at(25.0).scale > 1.5);
-        assert_eq!(zoom_at(70.0).scale, 1.0);
+        assert!(zoom_at(40.0).scale > 2.0);
+        assert_eq!(zoom_at(72.0).scale, 1.0);
         assert!(zoom_at(22.0).scale > zoom_at(21.0).scale);
         assert_eq!(smoothstep(0.0, 1.0, -1.0), 0.0);
         assert_eq!(smoothstep(0.0, 1.0, 2.0), 1.0);

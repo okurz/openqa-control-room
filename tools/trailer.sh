@@ -29,11 +29,11 @@ mkdir -p "$frames_dir"
 
 ffmpeg -y -hide_banner -loglevel error \
 	-i data/video/control-room-trailer.mp4 \
-	-vf "fps=1/6,scale=480:270,tile=4x3:padding=4:margin=4" \
+	-vf "fps=1/6,scale=384:216,tile=5x3:padding=4:margin=4" \
 	-frames:v 1 \
 	"$frames_dir/contact_sheet.png"
 
-for spec in "ignition:4" "fires:17" "states:59.5"; do
+for spec in "ignition:4" "fires:15" "states:65"; do
 	name="${spec%%:*}"
 	timestamp="${spec##*:}"
 	ffmpeg -y -hide_banner -loglevel error \
