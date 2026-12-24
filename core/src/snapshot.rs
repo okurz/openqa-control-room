@@ -32,7 +32,6 @@ const LOG_EXCERPT_BEFORE: usize = 15;
 const LOG_EXCERPT_AFTER: usize = 10;
 const LOG_EXCERPT_MAX_LINE_CHARS: usize = 300;
 const LOG_EXCERPT_MAX_CHARS: usize = 8000;
-const TIMELINE_PASSED_MODULES: usize = 5;
 pub const AUTOINST_LOG_FILE: &str = "autoinst-log.txt";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -336,20 +335,9 @@ fn build_snapshot(
     let raw_modules = raw.testresults;
     let failing_flags: Vec<bool> = raw_modules.iter().map(is_failing_module).collect();
     let last_failing = failing_flags.iter().rposition(|failing| *failing);
-    let mut selected_indices: Vec<usize> = Vec::new();
-    if let Some(last_failing) = last_failing {
-        let passed_before: Vec<usize> = (0..last_failing)
-            .filter(|index| !failing_flags[*index])
-            .collect();
-        let start = passed_before.len().saturating_sub(TIMELINE_PASSED_MODULES);
-        selected_indices.extend_from_slice(&passed_before[start..]);
-        for (index, failing) in failing_flags.iter().enumerate() {
-            if *failing && !selected_indices.contains(&index) {
-                selected_indices.push(index);
-            }
-        }
-        selected_indices.sort_unstable();
-    }
+    let selected_indices: Vec<usize> = last_failing
+        .map(|last_failing| (0..=last_failing).collect())
+        .unwrap_or_default();
     let mut image_cache = reuse_image_cache(&job_dir, reuse);
     let mut timeline_entries: Vec<(bool, TimelineModule)> = Vec::new();
     for index in selected_indices {

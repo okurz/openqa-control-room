@@ -887,8 +887,11 @@ fn stores_passed_module_timeline_full_log_and_unique_images() {
         .iter()
         .map(|module| module.name.as_str())
         .collect();
-    assert_eq!(names, vec!["p2", "p3", "p4", "p5", "p6", "fail_mod"]);
-    let p6 = &snapshot.timeline[4];
+    assert_eq!(
+        names,
+        vec!["p0", "p1", "p2", "p3", "p4", "p5", "p6", "fail_mod"]
+    );
+    let p6 = &snapshot.timeline[6];
     let step = &p6.steps[0];
     assert_eq!(step.result.as_deref(), Some("ok"));
     assert_eq!(step.display_title.as_deref(), Some("sixth"));
@@ -923,7 +926,11 @@ fn stores_passed_module_timeline_full_log_and_unique_images() {
     );
     assert_eq!(
         snapshot.screenshots,
-        vec!["screenshots/other.png", "screenshots/dup.png"]
+        vec![
+            "screenshots/early.png",
+            "screenshots/other.png",
+            "screenshots/dup.png"
+        ]
     );
     assert_eq!(snapshot.needle_images, vec!["needles/sharedneedle.png"]);
     assert_eq!(
@@ -953,7 +960,13 @@ fn stores_passed_module_timeline_full_log_and_unique_images() {
             .count(),
         1
     );
-    assert!(!requests.contains(&"/tests/100/images/early.png".to_string()));
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|path| path.as_str() == "/tests/100/images/early.png")
+            .count(),
+        1
+    );
 }
 
 #[test]
