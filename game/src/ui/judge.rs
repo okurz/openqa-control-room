@@ -36,6 +36,8 @@ pub(super) fn build_judge(
                 ..default()
             },
             BackgroundColor(OVERLAY_BG),
+            UiZoomRoot,
+            UiTransform::IDENTITY,
         ))
         .with_children(|root| {
             root.spawn((

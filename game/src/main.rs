@@ -8,14 +8,17 @@ use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view, tick_toast};
 use ocr_game::tasks::{TaskQueue, dispatch_requests, poll_tasks};
-use ocr_game::trailer::{TrailerState, setup_trailer, trailer_drive, trailer_systems};
+use ocr_game::trailer::{
+    TrailerState, setup_trailer, trailer_drive, trailer_systems, trailer_ui_zoom,
+};
 use ocr_game::ui::{
     ScreenshotState, drive_screenshot, handle_action_keys, mark_window_resize_dirty, rebuild_ui,
     scroll_panes, setup_ui_assets, setup_ui_root, update_drag_overlay,
 };
 use ocr_game::world::{
     PlayerState, setup_world, spawn_outcome_effects, update_burst_particles, update_dust_motes,
-    update_machine_lights, update_player_and_target, update_world_effects, update_world_labels,
+    update_machine_lights, update_player_and_target, update_room_lighting, update_world_effects,
+    update_world_labels,
 };
 
 fn main() {
@@ -30,6 +33,7 @@ fn main() {
         primary_window: Some(Window {
             title: "openQA Control Room".to_string(),
             resolution: WindowResolution::new(args.window.0, args.window.1),
+            decorations: args.record.is_none(),
             present_mode: if args.benchmark.is_some() || args.record.is_some() {
                 PresentMode::AutoNoVsync
             } else {
@@ -81,12 +85,19 @@ fn main() {
             mark_window_resize_dirty,
             tick_toast,
             rebuild_ui,
+            trailer_ui_zoom,
             run_benchmark,
             drive_screenshot,
         )
             .chain(),
     );
     trailer_systems(&mut app);
+    app.add_systems(
+        Update,
+        update_room_lighting
+            .after(trailer_drive)
+            .before(handle_action_keys),
+    );
     app.run();
 }
 

@@ -45,40 +45,44 @@ pub(super) fn build_room_hud(
                 18.0,
                 TEXT_MAIN,
             );
-            spawn_label(
-                panel,
-                assets,
-                "WASD move · Mouse look · E inspect · Esc release mouse",
-                13.0,
-                TEXT_DIM,
-            );
-            spawn_label(
-                panel,
-                assets,
-                "Click the window to capture the mouse",
-                13.0,
-                TEXT_DIM,
-            );
+            if !config.record_mode() {
+                spawn_label(
+                    panel,
+                    assets,
+                    "WASD move · Mouse look · E inspect · Esc release mouse",
+                    13.0,
+                    TEXT_DIM,
+                );
+                spawn_label(
+                    panel,
+                    assets,
+                    "Click the window to capture the mouse",
+                    13.0,
+                    TEXT_DIM,
+                );
+            }
         });
 
-    parent.spawn((
-        Node {
-            position_type: PositionType::Absolute,
-            left: percent(50),
-            top: percent(50),
-            width: px(8),
-            height: px(8),
-            margin: UiRect {
-                left: px(-4),
-                top: px(-4),
+    if !config.record_mode() {
+        parent.spawn((
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(50),
+                top: percent(50),
+                width: px(8),
+                height: px(8),
+                margin: UiRect {
+                    left: px(-4),
+                    top: px(-4),
+                    ..default()
+                },
+                border_radius: BorderRadius::MAX,
                 ..default()
             },
-            border_radius: BorderRadius::MAX,
-            ..default()
-        },
-        BackgroundColor(Color::srgba(0.9, 0.97, 1.0, 0.75)),
-        Pickable::IGNORE,
-    ));
+            BackgroundColor(Color::srgba(0.9, 0.97, 1.0, 0.75)),
+            Pickable::IGNORE,
+        ));
+    }
 
     if !config.record_mode() {
         parent
@@ -204,6 +208,8 @@ pub(super) fn build_inspect(
                 ..default()
             },
             BackgroundColor(OVERLAY_BG),
+            UiZoomRoot,
+            UiTransform::IDENTITY,
         ))
         .with_children(|root| {
             root.spawn((

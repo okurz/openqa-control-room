@@ -40,18 +40,23 @@ Options:
 
 ### Visuals and trailer
 
-All world textures are generated in code: worn floor plates with grooves and
-bolts, wall panels, brushed metals with normal/roughness maps, hazard stripes,
-monitor scanlines and glow, plus three machine finishes. Effects include
-layered fire with embers and flickering floor lights, smoke, extinguish steam
-bursts, rotating alarm beams with sweeping lights, dust motes, light shafts,
-bloom, vignette and fog. UI panels keep their opaque backgrounds and readable
-text.
+All world textures are generated in code with mipmaps: worn floor plates with
+grooves and bolts, wall panels, calm brushed/painted machine metal with panel
+seams, bolts and vents, hazard stripes, monitor scanlines, plus three machine
+finishes. Fire uses overlapping camera-facing additive billboards with a
+procedural soft flame/noise sprite that rises, shrinks, flickers and shifts
+from white-yellow to deep red, with fewer small embers and dark smoke wisps.
+Smoke states show dark smoke columns, extinguished machines show pale steam and
+a green beacon, and alarm states show rotating red beams and lights. Additional
+effects include dust motes, light shafts, bloom, vignette and fog. UI panels
+keep their opaque backgrounds and readable text.
 
 `tools/trailer.sh` builds the release game, records the 72 s scripted trailer
-with in-game title cards/lower thirds and synthesized soundtrack/effects cues,
-encodes `data/video/control-room-trailer.mp4` with libopenh264/AAC/yuv420p
-faststart, and extracts 8 stills into `/tmp/opencode/trailer-frames/`.
+with in-game captions and smooth zoom/pan over the screenshot, earlier log
+line, needle, dependency popup, LLM text and dossier, synthesized
+soundtrack/effects cues, encodes `data/video/control-room-trailer.mp4` with
+libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus three
+full-size room frames to `/tmp/opencode/trailer-frames/`.
 
 ### Controls (room)
 

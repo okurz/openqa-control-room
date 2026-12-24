@@ -26,15 +26,22 @@ ffmpeg -y -hide_banner -loglevel warning \
 frames_dir="/tmp/opencode/trailer-frames"
 rm -rf "$frames_dir"
 mkdir -p "$frames_dir"
-index=1
-for timestamp in 4 14 26 39 48 55 64 70; do
+
+ffmpeg -y -hide_banner -loglevel error \
+	-i data/video/control-room-trailer.mp4 \
+	-vf "fps=1/6,scale=480:270,tile=4x3:padding=4:margin=4" \
+	-frames:v 1 \
+	"$frames_dir/contact_sheet.png"
+
+for spec in "ignition:4" "fires:17" "states:59.5"; do
+	name="${spec%%:*}"
+	timestamp="${spec##*:}"
 	ffmpeg -y -hide_banner -loglevel error \
 		-ss "$timestamp" \
 		-i data/video/control-room-trailer.mp4 \
 		-frames:v 1 \
-		"$frames_dir/frame_$(printf '%02d' "$index")_${timestamp}s.png"
-	index=$((index + 1))
+		"$frames_dir/room_${name}_${timestamp}s.png"
 done
 
 rm -rf "$rec_dir"
-ls -lh data/video/control-room-trailer.mp4
+ls -lh data/video/control-room-trailer.mp4 "$frames_dir"

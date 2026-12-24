@@ -16,9 +16,8 @@ use crate::cli::Config;
 use crate::model::CauseChoice;
 use crate::state::{Overlay, UiAction, UiState, handle_action};
 use crate::tasks::TaskQueue;
-use crate::ui::UiAssets;
-use crate::world::FirstPersonCamera;
-use crate::world::machine_positions;
+use crate::ui::{UiAssets, UiZoomRoot};
+use crate::world::{FireIgnition, FirstPersonCamera, LightingDimmer, machine_positions};
 
 pub const TRAILER_FPS: u32 = 30;
 pub const TRAILER_SECONDS: f32 = 72.0;
@@ -31,10 +30,106 @@ const CAPTIONS: [&str; 8] = [
     "Judge blind. Mark your evidence.",
     "Then see what the machine said.",
     "Product defect? Sound the alarm.",
-    "Your judgments can show where the investigator fails - and make it better.\nopenQA Control Room - prototype. Play a few cases.",
+    "Your judgments can show where the investigator fails - and make it better.\nopenQA Control Room - prototype. Play a few cases.\n\ngithub.com/okurz/openqa-control-room\nmake fetch && make run",
 ];
 
 const CAPTION_STARTS: [f32; 8] = [0.0, 10.0, 20.0, 32.0, 43.0, 52.0, 58.0, 66.0];
+
+#[derive(Clone, Copy)]
+struct ZoomShot {
+    focus: Vec2,
+    target: Vec2,
+    scale: f32,
+}
+
+const IDENTITY_ZOOM: ZoomShot = ZoomShot {
+    focus: Vec2::new(960.0, 540.0),
+    target: Vec2::new(960.0, 540.0),
+    scale: 1.0,
+};
+
+const ZOOM_KEYS: [(f32, ZoomShot); 10] = [
+    (0.0, IDENTITY_ZOOM),
+    (
+        21.4,
+        ZoomShot {
+            focus: Vec2::new(505.0, 340.0),
+            target: Vec2::new(960.0, 440.0),
+            scale: 1.6,
+        },
+    ),
+    (
+        32.0,
+        ZoomShot {
+            focus: Vec2::new(1300.0, 305.0),
+            target: Vec2::new(960.0, 405.0),
+            scale: 2.2,
+        },
+    ),
+    (
+        37.4,
+        ZoomShot {
+            focus: Vec2::new(505.0, 340.0),
+            target: Vec2::new(960.0, 440.0),
+            scale: 1.6,
+        },
+    ),
+    (
+        40.2,
+        ZoomShot {
+            focus: Vec2::new(498.0, 282.0),
+            target: Vec2::new(960.0, 420.0),
+            scale: 2.8,
+        },
+    ),
+    (
+        43.8,
+        ZoomShot {
+            focus: Vec2::new(505.0, 340.0),
+            target: Vec2::new(960.0, 440.0),
+            scale: 1.6,
+        },
+    ),
+    (
+        53.2,
+        ZoomShot {
+            focus: Vec2::new(1290.0, 230.0),
+            target: Vec2::new(960.0, 430.0),
+            scale: 2.1,
+        },
+    ),
+    (58.4, IDENTITY_ZOOM),
+    (
+        62.4,
+        ZoomShot {
+            focus: Vec2::new(1400.0, 240.0),
+            target: Vec2::new(960.0, 430.0),
+            scale: 1.65,
+        },
+    ),
+    (66.0, IDENTITY_ZOOM),
+];
+
+fn zoom_at(time: f32) -> ZoomShot {
+    let mut index = 0;
+    for (candidate, (start, _)) in ZOOM_KEYS.iter().enumerate() {
+        if time + 1e-4 >= *start {
+            index = candidate;
+        }
+    }
+    let current = ZOOM_KEYS[index].1;
+    if index == 0 {
+        return current;
+    }
+    let previous = ZOOM_KEYS[index - 1].1;
+    let start = ZOOM_KEYS[index].0;
+    let blend = smoothstep(start, start + 0.9, time);
+    ZoomShot {
+        focus: previous.focus.lerp(current.focus, blend),
+        target: previous.target.lerp(current.target, blend),
+        scale: previous.scale + (current.scale - previous.scale) * blend,
+    }
+}
 
 #[derive(Component)]
 pub struct TrailerCaptionRoot;
@@ -62,6 +157,7 @@ pub struct TrailerState {
     pub step_index: usize,
     pub drama_jobs: [usize; 3],
     pub warmup: u32,
+    pub time: f32,
 }
 
 impl Default for TrailerState {
@@ -82,6 +178,7 @@ impl Default for TrailerState {
             step_index: 0,
             drama_jobs: [0, 0, 0],
             warmup: 0,
+            time: 0.0,
         }
     }
 }
@@ -141,6 +238,11 @@ pub fn setup_trailer(
     trailer.fired.clear();
     trailer.drag_start = None;
     trailer.warmup = 0;
+    trailer.time = 0.0;
+    commands.insert_resource(FireIgnition {
+        levels: vec![0.0; jobs.len()],
+    });
+    commands.insert_resource(LightingDimmer { level: 0.14 });
     trailer.job_index = jobs.index_of_job_id(6425326).unwrap_or(0);
     if let Some(job) = jobs.get(trailer.job_index) {
         let modules = crate::model::timeline_modules(&job.snapshot);
@@ -155,11 +257,11 @@ pub fn setup_trailer(
             .unwrap_or(0);
     }
     let len = jobs.len().max(1);
-    trailer.drama_jobs = [
-        (trailer.job_index + 1) % len,
-        (trailer.job_index + 2) % len,
-        (trailer.job_index + 3) % len,
-    ];
+    let row = trailer.job_index / crate::world::MACHINE_COLUMNS;
+    let col = trailer.job_index % crate::world::MACHINE_COLUMNS;
+    let start_col = col.min(crate::world::MACHINE_COLUMNS.saturating_sub(3));
+    let start = (row * crate::world::MACHINE_COLUMNS + start_col).min(len.saturating_sub(1));
+    trailer.drama_jobs = [start, (start + 1) % len, (start + 2) % len];
     commands.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_secs_f64(
         1.0 / TRAILER_FPS as f64,
     )));
@@ -185,9 +287,9 @@ pub fn setup_trailer(
             GlobalZIndex(1000),
             Node {
                 position_type: PositionType::Absolute,
-                left: px(150),
-                right: px(150),
-                bottom: px(70),
+                left: px(130),
+                right: px(130),
+                bottom: px(48),
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::Center,
                 ..default()
@@ -201,15 +303,15 @@ pub fn setup_trailer(
                     padding: UiRect {
                         left: px(30),
                         right: px(30),
-                        top: px(18),
-                        bottom: px(18),
+                        top: px(16),
+                        bottom: px(16),
                     },
                     border: px(1).all(),
                     border_radius: BorderRadius::all(px(8)),
                     justify_content: JustifyContent::Center,
                     ..default()
                 },
-                BackgroundColor(Color::srgba(0.005, 0.01, 0.018, 0.86)),
+                BackgroundColor(Color::srgba(0.004, 0.008, 0.015, 0.92)),
                 BorderColor::all(Color::srgb(0.35, 0.85, 1.0)),
                 Pickable::IGNORE,
             ))
@@ -223,7 +325,7 @@ pub fn setup_trailer(
                     Text::new(""),
                     TextFont {
                         font: ui_assets.font.clone().into(),
-                        font_size: FontSize::Px(38.0),
+                        font_size: FontSize::Px(40.0),
                         ..default()
                     },
                     TextColor(Color::srgb(0.94, 0.97, 1.0)),
@@ -252,7 +354,7 @@ pub fn trailer_clock(
 
 fn update_caption(
     time: f32,
-    texts: &mut Query<&mut Text, With<TrailerCaptionText>>,
+    texts: &mut Query<(&mut Text, &mut TextFont), With<TrailerCaptionText>>,
     roots: &mut Query<&mut Node, With<TrailerCaptionRoot>>,
     backdrops: &mut Query<&mut Node, (With<TrailerEndBackdrop>, Without<TrailerCaptionRoot>)>,
 ) {
@@ -264,22 +366,26 @@ fn update_caption(
             Display::None
         };
     }
-    for mut text in texts.iter_mut() {
+    for (mut text, mut font) in texts.iter_mut() {
         if text.0 != caption {
             text.0 = caption.to_string();
+        }
+        let size = if end_card { 34.0 } else { 40.0 };
+        if font.font_size != FontSize::Px(size) {
+            font.font_size = FontSize::Px(size);
         }
     }
     for mut node in roots.iter_mut() {
         if end_card {
-            node.left = px(180);
-            node.right = px(180);
+            node.left = px(160);
+            node.right = px(160);
             node.bottom = Val::Auto;
-            node.top = px(330);
+            node.top = px(250);
         } else {
-            node.left = px(150);
-            node.right = px(150);
+            node.left = px(130);
+            node.right = px(130);
             node.top = Val::Auto;
-            node.bottom = px(64);
+            node.bottom = px(48);
         }
     }
 }
@@ -300,24 +406,6 @@ fn apply_script(
     tasks: &TaskQueue,
     trailer: &mut TrailerState,
 ) {
-    if time < 20.0 {
-        let mut changed = false;
-        for index in 0..state.outcomes.len() {
-            let ignite_at = 0.35 + index as f32 * 0.27;
-            let outcome = if time >= ignite_at {
-                crate::model::MachineOutcome::Fire
-            } else {
-                crate::model::MachineOutcome::Safe
-            };
-            if state.outcomes[index] != outcome {
-                state.outcomes[index] = outcome;
-                changed = true;
-            }
-        }
-        if changed {
-            state.dirty = true;
-        }
-    }
     if once(trailer, "open_inspect", 21.0, time) {
         handle_action(
             UiAction::OpenInspect(trailer.job_index),
@@ -327,7 +415,7 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "select_module", 32.2, time) {
+    if once(trailer, "select_module", 21.1, time) {
         handle_action(
             UiAction::SelectModule(trailer.module_index),
             jobs,
@@ -336,17 +424,18 @@ fn apply_script(
             tasks,
         );
     }
-    if once(trailer, "select_step", 32.5, time) {
+    if once(trailer, "needle_on", 36.8, time) && matches!(state.overlay, Overlay::Inspect(_)) {
+        handle_action(UiAction::ToggleNeedle, jobs, config, state, tasks);
+    }
+    if once(trailer, "select_step_next", 39.5, time) && matches!(state.overlay, Overlay::Inspect(_))
+    {
         handle_action(
-            UiAction::SelectStep(trailer.step_index),
+            UiAction::SelectStep(trailer.step_index + 1),
             jobs,
             config,
             state,
             tasks,
         );
-    }
-    if once(trailer, "needle_on", 37.5, time) && matches!(state.overlay, Overlay::Inspect(_)) {
-        handle_action(UiAction::ToggleNeedle, jobs, config, state, tasks);
     }
     if once(trailer, "start_judging", 43.0, time) && matches!(state.overlay, Overlay::Inspect(_)) {
         handle_action(UiAction::StartJudging, jobs, config, state, tasks);
@@ -362,7 +451,7 @@ fn apply_script(
     if once(trailer, "answer_yes", 44.6, time) {
         handle_action(UiAction::AnswerQuestion(true), jobs, config, state, tasks);
     }
-    if once(trailer, "drag_start", 45.5, time) {
+    if once(trailer, "drag_start", 45.3, time) {
         handle_action(
             UiAction::DragStart {
                 pos: (-0.16, -0.08),
@@ -378,7 +467,7 @@ fn apply_script(
     if let Some(start) = trailer.drag_start {
         let progress = ((time - start) / 1.5).clamp(0.0, 1.0);
         let eased = progress * progress * (3.0 - 2.0 * progress);
-        if time < 47.0 {
+        if time < 46.8 {
             handle_action(
                 UiAction::DragUpdate {
                     distance: (360.0 * eased, 210.0 * eased),
@@ -390,7 +479,7 @@ fn apply_script(
             );
         }
     }
-    if once(trailer, "drag_end", 47.0, time) {
+    if once(trailer, "drag_end", 46.8, time) {
         handle_action(
             UiAction::DragEnd {
                 size: (900.0, 620.0),
@@ -576,8 +665,10 @@ pub fn trailer_drive(
     tasks: Res<TaskQueue>,
     mut state: ResMut<UiState>,
     mut trailer: ResMut<TrailerState>,
+    mut ignition: ResMut<FireIgnition>,
+    mut dimmer: ResMut<LightingDimmer>,
     mut camera_query: Query<&mut Transform, With<FirstPersonCamera>>,
-    mut caption_texts: Query<&mut Text, With<TrailerCaptionText>>,
+    mut caption_texts: Query<(&mut Text, &mut TextFont), With<TrailerCaptionText>>,
     mut caption_roots: Query<&mut Node, With<TrailerCaptionRoot>>,
     mut caption_backdrops: Query<
         &mut Node,
@@ -595,6 +686,23 @@ pub fn trailer_drive(
         return;
     }
     let time = trailer.frame as f32 / TRAILER_FPS as f32;
+    trailer.time = time;
+    if ignition.levels.len() < state.outcomes.len() {
+        ignition.levels.resize(state.outcomes.len(), 1.0);
+    }
+    for (index, level) in ignition.levels.iter_mut().enumerate() {
+        if time < 20.0 {
+            let ignite_at = 0.35 + index as f32 * 0.27;
+            *level = smoothstep(ignite_at, ignite_at + 0.85, time);
+        } else {
+            *level = 1.0;
+        }
+    }
+    dimmer.level = if time < 20.0 {
+        0.14 + 0.86 * smoothstep(0.5, 9.5, time)
+    } else {
+        1.0
+    };
     apply_script(time, &jobs, &config, &mut state, &tasks, &mut trailer);
     if let Ok(mut camera) = camera_query.single_mut() {
         apply_camera(time, &jobs, &trailer, &state, &mut camera);
@@ -608,6 +716,23 @@ pub fn trailer_drive(
     trailer.pending_frame = trailer.frame;
     trailer.frame += 1;
     trailer.capture_pending_request = true;
+}
+
+pub fn trailer_ui_zoom(
+    config: Res<Config>,
+    trailer: Res<TrailerState>,
+    mut roots: Query<&mut UiTransform, With<UiZoomRoot>>,
+) {
+    if !config.record_mode() {
+        return;
+    }
+    let shot = zoom_at(trailer.time);
+    let center = Vec2::new(960.0, 540.0);
+    let translation = shot.target - center - (shot.focus - center) * shot.scale;
+    for mut transform in &mut roots {
+        transform.scale = Vec2::splat(shot.scale);
+        transform.translation = bevy::ui::Val2::px(translation.x, translation.y);
+    }
 }
 
 pub fn trailer_capture(
@@ -707,21 +832,23 @@ fn write_trailer_audio(dir: &Path) -> std::io::Result<(f32, f32)> {
     for (index, sample) in music.samples.iter().take(total).enumerate() {
         samples[index] += sample * 0.82;
     }
-    let cues: [(f32, SoundEffect, f32); 15] = [
-        (0.8, SoundEffect::FireCrackle, 0.9),
-        (2.2, SoundEffect::FireCrackle, 0.8),
-        (4.0, SoundEffect::FireCrackle, 0.85),
-        (5.8, SoundEffect::FireCrackle, 0.8),
-        (7.6, SoundEffect::FireCrackle, 0.75),
-        (9.2, SoundEffect::FireCrackle, 0.7),
+    let cues: [(f32, SoundEffect, f32); 17] = [
+        (0.45, SoundEffect::FireCrackle, 0.9),
+        (2.5, SoundEffect::FireCrackle, 0.8),
+        (4.7, SoundEffect::FireCrackle, 0.85),
+        (6.9, SoundEffect::FireCrackle, 0.8),
+        (9.0, SoundEffect::FireCrackle, 0.75),
         (21.0, SoundEffect::InspectOpen, 1.0),
-        (32.2, SoundEffect::Button, 0.8),
-        (37.5, SoundEffect::Button, 0.8),
+        (21.1, SoundEffect::Button, 0.7),
+        (36.8, SoundEffect::Button, 0.8),
+        (39.5, SoundEffect::Button, 0.8),
         (43.0, SoundEffect::Button, 0.8),
-        (47.0, SoundEffect::EvidenceMark, 1.1),
+        (46.8, SoundEffect::EvidenceMark, 1.1),
+        (52.2, SoundEffect::Button, 0.8),
         (52.8, SoundEffect::Reveal, 1.0),
         (58.05, SoundEffect::FireOut, 1.1),
         (58.1, SoundEffect::Alarm, 1.0),
+        (58.15, SoundEffect::Smoke, 0.9),
         (61.5, SoundEffect::Achievement, 1.0),
     ];
     for (time, effect, gain) in cues {
@@ -776,6 +903,12 @@ mod tests {
             "Your judgments can show where the investigator fails - and make it better."
         ));
         assert!(end.contains("openQA Control Room - prototype. Play a few cases."));
+        assert!(end.contains("github.com/okurz/openqa-control-room"));
+        assert!(end.contains("make fetch && make run"));
+        assert_eq!(zoom_at(0.0).scale, 1.0);
+        assert!(zoom_at(25.0).scale > 1.5);
+        assert_eq!(zoom_at(70.0).scale, 1.0);
+        assert!(zoom_at(22.0).scale > zoom_at(21.0).scale);
         assert_eq!(smoothstep(0.0, 1.0, -1.0), 0.0);
         assert_eq!(smoothstep(0.0, 1.0, 2.0), 1.0);
         assert!((smoothstep(0.0, 1.0, 0.5) - 0.5).abs() < 0.001);

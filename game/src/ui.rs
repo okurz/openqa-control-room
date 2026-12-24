@@ -30,6 +30,9 @@ pub struct UiAssets {
 pub struct UiRoot;
 
 #[derive(Component)]
+pub struct UiZoomRoot;
+
+#[derive(Component)]
 pub struct ScrollPane(pub PaneKind);
 
 #[derive(Component)]

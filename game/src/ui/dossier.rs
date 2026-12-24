@@ -22,6 +22,8 @@ pub(super) fn build_dossier(
                 ..default()
             },
             BackgroundColor(OVERLAY_BG),
+            UiZoomRoot,
+            UiTransform::IDENTITY,
         ))
         .with_children(|root| {
             root.spawn((
@@ -291,17 +293,31 @@ pub(super) fn build_dossier(
                                 14.0,
                                 TEXT_ACCENT,
                             );
+                            if config.record_mode() {
+                                spawn_label(
+                                    scroll,
+                                    assets,
+                                    "Other players are demo data for this trailer.",
+                                    11.5,
+                                    TEXT_DIM,
+                                );
+                            }
                             if state.leaderboard.is_empty() {
                                 spawn_label(scroll, assets, "No judgments recorded yet.", 12.0, TEXT_DIM);
                             }
                             for (index, row) in state.leaderboard.iter().enumerate() {
+                                let player = if config.record_mode() && row.player != config.player {
+                                    format!("{} (demo data)", row.player)
+                                } else {
+                                    row.player.clone()
+                                };
                                 spawn_label(
                                     scroll,
                                     assets,
                                     format!(
                                         "{}. {} — {} pts · {} cases · {} · {} achievements",
                                         index + 1,
-                                        row.player,
+                                        player,
                                         row.score,
                                         row.cases,
                                         row.rank,
@@ -348,12 +364,18 @@ pub(super) fn build_dossier(
                                     );
                                 }
                                 for entry in &comparison.entries {
+                                    let player =
+                                        if config.record_mode() && entry.player != config.player {
+                                            format!("{} (demo data)", entry.player)
+                                        } else {
+                                            entry.player.clone()
+                                        };
                                     spawn_label(
                                         scroll,
                                         assets,
                                         format!(
                                             "  {}: {} / {} / {} — {}",
-                                            entry.player,
+                                            player,
                                             entry.cause.as_str(),
                                             entry.evidence.as_str(),
                                             entry.severity.as_str(),
