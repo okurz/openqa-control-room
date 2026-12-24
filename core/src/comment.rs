@@ -53,6 +53,8 @@ pub fn is_control_room_comment(text: &str) -> bool {
     text.contains(CONTROL_ROOM_MARKER)
 }
 
+/// Retained public helper for hosts that expose job comments: hides other
+/// players' Control Room comments until the viewer has judged.
 pub fn filter_comments_for_player(
     comments: &[JobComment],
     viewer: &str,

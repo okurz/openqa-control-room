@@ -1036,18 +1036,6 @@ fn reveal_facts_line(llm: &LlmComment) -> Option<String> {
     }
 }
 
-pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !llm.summary.trim().is_empty() {
-        lines.push("Summary:".to_string());
-        lines.extend(llm.summary.lines().map(ToString::to_string));
-    }
-    if let Some(facts) = reveal_facts_line(llm) {
-        lines.push(facts);
-    }
-    lines
-}
-
 pub fn reveal_text(llm: &LlmComment, width: usize) -> String {
     let mut sections = Vec::new();
     let has_summary = !llm.summary.trim().is_empty();
@@ -1742,30 +1730,6 @@ mod tests {
         assert_eq!(needle_for_screenshot(&single_needle, 1), Some(0));
         single_needle.needle_images.clear();
         assert_eq!(needle_for_screenshot(&single_needle, 1), None);
-    }
-
-    #[test]
-    fn reveal_lines_include_summary_and_facts() {
-        let llm = sample_llm();
-        let lines = reveal_lines(&llm);
-        assert_eq!(lines[0], "Summary:");
-        assert_eq!(lines[1], "summary line");
-        assert!(lines[2].contains("classification: test"));
-        assert!(lines[2].contains("BISECT: no"));
-        assert!(lines[2].contains("Restart: yes"));
-        let empty = LlmComment {
-            raw: String::new(),
-            summary: String::new(),
-            classification: None,
-            product_defect: None,
-            evidence: None,
-            severity: None,
-            novelty: None,
-            action: None,
-            bisect: None,
-            restart: None,
-        };
-        assert!(reveal_lines(&empty).is_empty());
     }
 
     #[test]
