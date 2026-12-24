@@ -52,8 +52,9 @@ make run     # start the control room game
 ```
 
 `make fetch` runs the read-only fetch (`cargo run -p ocr-cli --release --
-fetch --limit 30 --data ./data`) and stores snapshots under `./data`, which is
-ignored by git. `make run` starts the game from `./data`. Before fetching, or
+fetch --limit 3 --data ./data`; use `make fetch LIMIT=30` for a larger set)
+and stores snapshots under `./data`, which is ignored by git. `make run` starts
+the game from `./data`. Before fetching, or
 with an empty `./data`, the game stays playable and shows a status message
 telling you to fetch snapshots; the same status reports how many failed jobs
 were loaded and the current player pseudonym.

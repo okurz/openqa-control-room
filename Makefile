@@ -1,4 +1,5 @@
 CARGO ?= cargo
+LIMIT ?= 3
 
 .PHONY: help
 help: ## Display this help
@@ -16,8 +17,8 @@ run: ## Play the game from ./data
 	$(CARGO) run --locked -p ocr-game --release -- --data ./data $(ARGS)
 
 .PHONY: fetch
-fetch: ## Fetch failed job snapshots into ./data
-	$(CARGO) run --locked -p ocr-cli --release -- fetch --limit 30 --data ./data $(ARGS)
+fetch: ## Fetch failed job snapshots into ./data (override with LIMIT=N)
+	$(CARGO) run --locked -p ocr-cli --release -- fetch --limit $(LIMIT) --data ./data $(ARGS)
 
 .PHONY: trailer
 trailer: ## Record the trailer when tools/trailer.sh exists
