@@ -13,7 +13,7 @@ use crate::cli::Config;
 use crate::model::{
     MachineOutcome, cause_choices, drag_fraction_rect, fact_rows, find_failure_line, fit_size,
     log_scroll_offset, missing_reason_choices, needle_for_screenshot, prompt_for_outcome,
-    reveal_lines, severity_choices, wrap_text,
+    reveal_text, severity_choices, wrap_text,
 };
 use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
 use crate::tasks::{TaskQueue, ensure_post_available};
@@ -1131,13 +1131,15 @@ fn spawn_wrapped(
     color: Color,
     width: usize,
 ) {
-    spawn_label(
-        parent,
-        assets,
-        wrap_text(value, width).join("\n"),
-        size,
-        color,
-    );
+    let max_chars = ((570.0 / (size * 0.61)).floor() as usize).max(1);
+    let text = wrap_text(value, width.min(max_chars)).join("\n");
+    parent.spawn((
+        Text::new(text),
+        TextLayout::new(Justify::Left, LineBreak::NoWrap),
+        text_font(assets, size),
+        TextColor(color),
+        Pickable::IGNORE,
+    ));
 }
 
 fn spawn_error(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: &JudgeState) {
@@ -1684,14 +1686,9 @@ fn build_llm_panel(parent: &mut ChildSpawnerCommands, assets: &UiAssets, judge: 
                 ))
                 .with_children(|scroll| {
                     if let Some(llm) = &judge.revealed {
-                        let mut text = reveal_lines(llm).join("\n");
-                        if !text.is_empty() {
-                            text.push_str("\n\n");
-                        }
-                        text.push_str("Raw comment:\n");
-                        text.push_str(&wrap_text(&llm.raw, 80).join("\n"));
                         scroll.spawn((
-                            Text::new(text),
+                            Text::new(reveal_text(llm, 74)),
+                            TextLayout::new(Justify::Left, LineBreak::NoWrap),
                             text_font(assets, 12.5),
                             TextColor(Color::srgb(0.85, 0.9, 0.97)),
                             Pickable::IGNORE,
@@ -1988,7 +1985,8 @@ fn build_complete_panel(
                 ))
                 .with_children(|scroll| {
                     scroll.spawn((
-                        Text::new(wrap_text(&complete.comment, 80).join("\n")),
+                        Text::new(wrap_text(&complete.comment, 74).join("\n")),
+                        TextLayout::new(Justify::Left, LineBreak::NoWrap),
                         text_font(assets, 13.5),
                         TextColor(Color::srgb(0.9, 0.95, 1.0)),
                         Pickable::IGNORE,

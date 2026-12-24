@@ -391,6 +391,107 @@ pub fn log_scroll_offset(
     (offset - lead).max(0.0)
 }
 
+fn list_prefix_len(trimmed: &str) -> Option<usize> {
+    if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
+        return Some(2);
+    }
+    let bytes = trimmed.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() && bytes[index].is_ascii_digit() {
+        index += 1;
+    }
+    if index > 0
+        && index + 1 < bytes.len()
+        && matches!(bytes[index], b'.' | b')')
+        && bytes[index + 1] == b' '
+    {
+        return Some(index + 2);
+    }
+    None
+}
+
+fn is_code_line(line: &str) -> bool {
+    line.starts_with("    ") || line.starts_with('\t') || line.trim_start().starts_with("```")
+}
+
+fn wrap_list_item(prefix: &str, body: &str, width: usize) -> Vec<String> {
+    let prefix_chars = prefix.chars().count();
+    let available = width.saturating_sub(prefix_chars).max(1);
+    let wrapped = wrap_text(body.trim(), available);
+    let indent = " ".repeat(prefix_chars);
+    wrapped
+        .into_iter()
+        .enumerate()
+        .map(|(index, line)| {
+            if index == 0 {
+                format!("{prefix}{line}")
+            } else {
+                format!("{indent}{line}")
+            }
+        })
+        .collect()
+}
+
+pub fn reflow_paragraphs(text: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    let raw: Vec<&str> = text.lines().collect();
+    let mut lines = Vec::new();
+    let mut paragraph = String::new();
+    let flush = |paragraph: &mut String, lines: &mut Vec<String>| {
+        if !paragraph.trim().is_empty() {
+            lines.extend(wrap_text(paragraph.trim(), width));
+        }
+        paragraph.clear();
+    };
+    let mut index = 0;
+    while index < raw.len() {
+        let line = raw[index].trim_end();
+        if line.trim().is_empty() {
+            flush(&mut paragraph, &mut lines);
+            lines.push(String::new());
+            index += 1;
+            continue;
+        }
+        if is_code_line(line) {
+            flush(&mut paragraph, &mut lines);
+            lines.push(line.to_string());
+            index += 1;
+            continue;
+        }
+        let trimmed = line.trim_start();
+        if let Some(prefix_len) = list_prefix_len(trimmed) {
+            flush(&mut paragraph, &mut lines);
+            let prefix = &trimmed[..prefix_len];
+            let mut body = trimmed[prefix_len..].to_string();
+            let mut next = index + 1;
+            while next < raw.len() {
+                let continuation = raw[next].trim();
+                if continuation.is_empty()
+                    || is_code_line(raw[next])
+                    || list_prefix_len(raw[next].trim_start()).is_some()
+                {
+                    break;
+                }
+                if !body.is_empty() {
+                    body.push(' ');
+                }
+                body.push_str(continuation);
+                next += 1;
+            }
+            lines.extend(wrap_list_item(prefix, &body, width));
+            index = next;
+            continue;
+        }
+        if !paragraph.is_empty() {
+            paragraph.push(' ');
+        }
+        paragraph.push_str(trimmed);
+        index += 1;
+    }
+    flush(&mut paragraph, &mut lines);
+    lines
+}
+
 pub fn fit_size(pixels: (u32, u32), max_width: f32, max_height: f32) -> (f32, f32) {
     if pixels.0 == 0 || pixels.1 == 0 {
         return (max_width, max_height);
@@ -748,12 +849,7 @@ pub fn needle_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Option<u
     }
 }
 
-pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
-    let mut lines = Vec::new();
-    if !llm.summary.trim().is_empty() {
-        lines.push("Summary:".to_string());
-        lines.extend(wrap_text(llm.summary.trim(), 92));
-    }
+fn reveal_facts_line(llm: &LlmComment) -> Option<String> {
     let mut facts = Vec::new();
     if let Some(cause) = llm.classification {
         facts.push(format!("classification: {}", cause.as_str()));
@@ -776,10 +872,39 @@ pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
     if let Some(action) = llm.action.as_deref() {
         facts.push(format!("action: {action}"));
     }
-    if !facts.is_empty() {
-        lines.push(format!("LLM: {}", facts.join(" · ")));
+    if facts.is_empty() {
+        None
+    } else {
+        Some(format!("LLM: {}", facts.join(" · ")))
+    }
+}
+
+pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !llm.summary.trim().is_empty() {
+        lines.push("Summary:".to_string());
+        lines.extend(llm.summary.lines().map(ToString::to_string));
+    }
+    if let Some(facts) = reveal_facts_line(llm) {
+        lines.push(facts);
     }
     lines
+}
+
+pub fn reveal_text(llm: &LlmComment, width: usize) -> String {
+    let mut sections = Vec::new();
+    if !llm.summary.trim().is_empty() {
+        let mut summary = vec!["Summary:".to_string()];
+        summary.extend(reflow_paragraphs(llm.summary.trim(), width));
+        sections.push(summary.join("\n"));
+    }
+    if let Some(facts) = reveal_facts_line(llm) {
+        sections.push(wrap_text(&facts, width).join("\n"));
+    }
+    let mut raw = vec!["Raw comment:".to_string()];
+    raw.extend(reflow_paragraphs(&llm.raw, width));
+    sections.push(raw.join("\n"));
+    sections.join("\n\n")
 }
 
 pub fn prompt_for_outcome(product_defect: ProductDefect) -> String {
@@ -1496,6 +1621,55 @@ mod tests {
             log_scroll_offset(&lines, 10, 12, 16.0, 2.0, 4.0),
             16.0 + 2.0 + long_rows * 16.0 + 2.0 + third_rows * 16.0 + 2.0 - 4.0
         );
+    }
+
+    #[test]
+    fn reflow_joins_prose_and_keeps_lists_and_code() {
+        assert_eq!(
+            reflow_paragraphs("alpha beta\ngamma delta.\n\nnext", 40),
+            vec![
+                "alpha beta gamma delta.".to_string(),
+                String::new(),
+                "next".to_string()
+            ]
+        );
+        assert_eq!(
+            reflow_paragraphs("* item one\n* item two", 40),
+            vec!["* item one".to_string(), "* item two".to_string()]
+        );
+        assert_eq!(
+            reflow_paragraphs("1. first item\n2. second item", 40),
+            vec!["1. first item".to_string(), "2. second item".to_string()]
+        );
+        let wrapped = reflow_paragraphs("* alpha beta gamma delta", 12);
+        assert_eq!(wrapped[0], "* alpha beta");
+        assert!(wrapped[1].starts_with("  "));
+        assert_eq!(
+            reflow_paragraphs("prose\n    code line\n\tindented\nmore", 40),
+            vec![
+                "prose".to_string(),
+                "    code line".to_string(),
+                "\tindented".to_string(),
+                "more".to_string()
+            ]
+        );
+        assert_eq!(
+            reflow_paragraphs("* item\ncontinuation text", 40),
+            vec!["* item continuation text".to_string()]
+        );
+    }
+
+    #[test]
+    fn reveal_text_reflows_once_with_lists_preserved() {
+        let mut llm = sample_llm();
+        llm.summary = "first line\nsecond line\n\n* bullet one\n* bullet two".to_string();
+        llm.raw = "**LLM Investigation summary:** Test issue\n\nline one\nline two with the last word.\n\n* item a\n* item b".to_string();
+        let text = reveal_text(&llm, 80);
+        assert!(text.contains("first line second line"));
+        assert!(text.contains("* bullet one\n* bullet two"));
+        assert!(text.contains("line one line two with the last word."));
+        assert!(text.contains("* item a\n* item b"));
+        assert!(text.contains("LLM: classification: test"));
     }
 
     #[test]
