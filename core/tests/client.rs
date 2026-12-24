@@ -169,11 +169,11 @@ fn builds_urls_and_rejects_empty_host() {
 #[test]
 fn rate_limiter_waits_between_requests_and_handles_unlimited() {
     let server = MockServer::start(|_| json_response(serde_json::json!({"ok": true})));
-    let limited = OpenQaClient::with_rate_limit(&server.url, 200.0).unwrap();
+    let limited = OpenQaClient::with_rate_limit(&server.url, 20.0).unwrap();
     limited.get_json("/one").unwrap();
     let start = Instant::now();
     limited.get_json("/two").unwrap();
-    assert!(start.elapsed() >= Duration::from_millis(3));
+    assert!(start.elapsed() >= Duration::from_millis(30));
     let unlimited = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
     unlimited.get_json("/one").unwrap();
     unlimited.get_json("/two").unwrap();
