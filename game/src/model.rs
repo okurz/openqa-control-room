@@ -170,6 +170,10 @@ fn ray_box(origin: [f32; 3], dir: [f32; 3], min: [f32; 3], max: [f32; 3]) -> Opt
     Some(if near >= 0.0 { near } else { far })
 }
 
+pub fn should_show_label(distance: f32, aimed: bool) -> bool {
+    aimed || distance <= 8.5
+}
+
 pub fn blocked_by_machine(position: [f32; 2], machines: &[[f32; 3]], radius: f32) -> bool {
     machines.iter().any(|machine| {
         let dx = (position[0] - machine[0]).abs();
@@ -951,6 +955,13 @@ mod tests {
             pick_machine([0.0, 1.5, 8.0], [0.0, 1.0, 0.0], &positions, 10.0),
             None
         );
+    }
+
+    #[test]
+    fn labels_show_only_when_near_or_aimed() {
+        assert!(should_show_label(4.0, false));
+        assert!(should_show_label(20.0, true));
+        assert!(!should_show_label(12.0, false));
     }
 
     #[test]
