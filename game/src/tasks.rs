@@ -185,15 +185,27 @@ fn open_browser(url: &str) -> Result<(), String> {
 }
 
 pub fn dispatch_requests(tasks: Res<TaskQueue>, config: Res<Config>, mut state: ResMut<UiState>) {
-    if !config.interactive {
-        return;
-    }
-    if let Some(copy) = state.pending_copy.take() {
+    if let Some(copy) = state.pending_copy.take()
+        && config.interactive
+    {
         tasks.copy_and_open(copy);
     }
     if let Some(post) = state.pending_post.take() {
-        let url = crate::model::job_url(&config.host, post.job_id);
-        tasks.post_comment(post, url);
+        let allowed = config.interactive
+            && config.persist
+            && config
+                .post_host
+                .as_deref()
+                .map(str::trim)
+                .is_some_and(|host| !host.is_empty() && host == post.host);
+        if allowed {
+            let url = crate::model::job_url(&config.host, post.job_id);
+            tasks.post_comment(post, url);
+        } else {
+            state.post_in_flight = false;
+            state.status = "Posting disabled.".to_string();
+            state.dirty = true;
+        }
     }
 }
 
@@ -216,4 +228,54 @@ pub fn poll_tasks(tasks: Res<TaskQueue>, config: Res<Config>, mut state: ResMut<
 
 pub fn ensure_post_available(config: &Config) -> bool {
     config.persist && post_host_configured(config.post_host.as_deref())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bevy::MinimalPlugins;
+    use clap::Parser;
+
+    use crate::cli::Args;
+    use crate::state::UiState;
+
+    #[test]
+    fn dispatch_blocks_posts_without_post_host_or_persist() {
+        let args = Args::try_parse_from(["control-room-game", "--demo"]).expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(TaskQueue::default())
+            .insert_resource(config)
+            .insert_resource(UiState {
+                pending_post: Some(PostRequest {
+                    host: "http://localhost:9999".to_string(),
+                    job_id: 42,
+                    player: "alice".to_string(),
+                    text: "comment".to_string(),
+                    existing_id: None,
+                }),
+                post_in_flight: true,
+                ..UiState::default()
+            })
+            .add_systems(Update, dispatch_requests);
+        app.update();
+        let state = app.world().resource::<UiState>();
+        assert!(state.pending_post.is_none());
+        assert!(!state.post_in_flight);
+        assert!(state.status.contains("Posting disabled"));
+        assert!(app.world().resource::<TaskQueue>().try_recv().is_none());
+    }
+
+    #[test]
+    fn post_availability_requires_persist_and_host() {
+        let mut args = Args::try_parse_from(["control-room-game"]).expect("args");
+        let mut config = Config::from_args(&args, "alice".to_string());
+        assert!(!ensure_post_available(&config));
+        config.post_host = Some("http://localhost:9999".to_string());
+        assert!(ensure_post_available(&config));
+        args.demo = true;
+        let demo = Config::from_args(&args, "alice".to_string());
+        assert!(!ensure_post_available(&demo));
+    }
 }

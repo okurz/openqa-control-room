@@ -556,6 +556,8 @@ fn copy_and_open(config: &Config, state: &mut UiState) {
 
 fn confirm_post(config: &Config, state: &mut UiState) {
     if !config.persist {
+        state.status = "Posting disabled in demo or screenshot mode.".to_string();
+        state.dirty = true;
         return;
     }
     let Some(host) = config
@@ -573,16 +575,26 @@ fn confirm_post(config: &Config, state: &mut UiState) {
         state.dirty = true;
         return;
     }
-    let (job_id, text) = match &mut state.overlay {
+    let (job_id, text, confirmed) = match &mut state.overlay {
         Overlay::Judge(judge) => {
             let Some(complete) = &mut judge.complete else {
                 return;
             };
+            let confirmed = complete.send_confirm;
             complete.send_confirm = false;
-            (complete.judgment.job_id, complete.comment.clone())
+            (
+                complete.judgment.job_id,
+                complete.comment.clone(),
+                confirmed,
+            )
         }
         _ => return,
     };
+    if !confirmed {
+        state.status = "Posting requires explicit confirmation.".to_string();
+        state.dirty = true;
+        return;
+    }
     let existing_id = state.comment_ids.get(host, &config.player, job_id);
     state.pending_post = Some(PostRequest {
         host: host.to_string(),
@@ -1561,6 +1573,7 @@ mod tests {
         state
             .comment_ids
             .set("http://localhost:9999", "alice", 42, 77);
+        handle_action(UiAction::RequestPost, &jobs, &config, &mut state, &tasks);
         handle_action(UiAction::ConfirmPost, &jobs, &config, &mut state, &tasks);
         assert_eq!(
             state
@@ -1629,5 +1642,109 @@ mod tests {
         state.post_in_flight = false;
         handle_action(UiAction::ConfirmPost, &jobs, &no_post, &mut state, &tasks);
         assert!(state.status.contains("Posting disabled"));
+    }
+
+    fn finish_judging(jobs: &Jobs, config: &Config, state: &mut UiState, tasks: &TaskQueue) {
+        handle_action(UiAction::StartJudging, jobs, config, state, tasks);
+        for _ in 0..3 {
+            handle_action(UiAction::AnswerQuestion(false), jobs, config, state, tasks);
+        }
+        handle_action(
+            UiAction::ChooseMissing(MissingReason::Unknown),
+            jobs,
+            config,
+            state,
+            tasks,
+        );
+        handle_action(
+            UiAction::ChooseSeverity(Severity::Unknown),
+            jobs,
+            config,
+            state,
+            tasks,
+        );
+        handle_action(UiAction::Reveal, jobs, config, state, tasks);
+        handle_action(UiAction::CycleCause, jobs, config, state, tasks);
+        handle_action(UiAction::ToggleBisect, jobs, config, state, tasks);
+        handle_action(UiAction::ToggleRestart, jobs, config, state, tasks);
+        handle_action(UiAction::CycleReasons, jobs, config, state, tasks);
+        handle_action(UiAction::SubmitRating, jobs, config, state, tasks);
+    }
+
+    #[test]
+    fn posting_requires_post_host_and_explicit_confirmation() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("judgments.jsonl");
+        let jobs = sample_jobs();
+        let tasks = TaskQueue::default();
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+        ])
+        .expect("args");
+        let no_host = Config::from_args(&args, "alice".to_string());
+        let mut state = state_with_inspect();
+        finish_judging(&jobs, &no_host, &mut state, &tasks);
+        handle_action(UiAction::RequestPost, &jobs, &no_host, &mut state, &tasks);
+        assert!(
+            !judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::ConfirmPost, &jobs, &no_host, &mut state, &tasks);
+        assert!(state.pending_post.is_none());
+        assert!(!state.post_in_flight);
+        assert!(state.status.contains("--post-host"));
+
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+            "--post-host",
+            "http://localhost:9999",
+        ])
+        .expect("args");
+        let with_host = Config::from_args(&args, "alice".to_string());
+        handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+        assert!(state.pending_post.is_none());
+        assert!(state.status.contains("confirmation"));
+        handle_action(UiAction::RequestPost, &jobs, &with_host, &mut state, &tasks);
+        assert!(
+            judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::CancelPost, &jobs, &with_host, &mut state, &tasks);
+        handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+        assert!(state.pending_post.is_none());
+        handle_action(UiAction::RequestPost, &jobs, &with_host, &mut state, &tasks);
+        handle_action(UiAction::ConfirmPost, &jobs, &with_host, &mut state, &tasks);
+        assert!(state.pending_post.is_some());
+        assert!(state.post_in_flight);
+
+        state.pending_post = None;
+        state.post_in_flight = false;
+        let mut demo = with_host.clone();
+        demo.persist = false;
+        handle_action(UiAction::RequestPost, &jobs, &demo, &mut state, &tasks);
+        assert!(
+            !judge(&state)
+                .complete
+                .as_ref()
+                .expect("complete")
+                .send_confirm
+        );
+        handle_action(UiAction::ConfirmPost, &jobs, &demo, &mut state, &tasks);
+        assert!(state.pending_post.is_none());
+        assert!(state.status.contains("demo or screenshot"));
     }
 }
