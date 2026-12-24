@@ -1,0 +1,122 @@
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ViewKind {
+    Room,
+    Inspect,
+    Question,
+    Reveal,
+}
+
+#[derive(Debug, Parser, Clone)]
+#[command(
+    name = "control-room-game",
+    about = "openQA Control Room 3D judging game"
+)]
+pub struct Args {
+    #[arg(long, default_value = "./data")]
+    pub data: PathBuf,
+    #[arg(long, default_value = "./data/judgments.jsonl")]
+    pub judgments: PathBuf,
+    #[arg(long)]
+    pub player: Option<String>,
+    #[arg(long, default_value = "https://openqa.opensuse.org")]
+    pub host: String,
+    #[arg(long)]
+    pub post_host: Option<String>,
+    #[arg(long)]
+    pub screenshot: Option<PathBuf>,
+    #[arg(long, value_enum, default_value_t = ViewKind::Room)]
+    pub view: ViewKind,
+    #[arg(long)]
+    pub job: Option<u64>,
+    #[arg(long)]
+    pub demo: bool,
+}
+
+#[derive(Debug, Clone, Resource)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub judgments_path: PathBuf,
+    pub host: String,
+    pub post_host: Option<String>,
+    pub view: ViewKind,
+    pub job: Option<u64>,
+    pub screenshot: Option<PathBuf>,
+    pub player: String,
+    pub persist: bool,
+    pub interactive: bool,
+}
+
+impl Config {
+    pub fn from_args(args: &Args, player: String) -> Self {
+        let screenshot_mode = args.screenshot.is_some();
+        Self {
+            data_dir: args.data.clone(),
+            judgments_path: args.judgments.clone(),
+            host: args.host.clone(),
+            post_host: args.post_host.clone(),
+            view: args.view,
+            job: args.job,
+            screenshot: args.screenshot.clone(),
+            player,
+            persist: !screenshot_mode && !args.demo,
+            interactive: !screenshot_mode,
+        }
+    }
+
+    pub fn screenshot_mode(&self) -> bool {
+        self.screenshot.is_some()
+    }
+}
+
+use bevy::prelude::Resource;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Args {
+        Args::try_parse_from(args).expect("parse")
+    }
+
+    #[test]
+    fn defaults_match_plan() {
+        let args = parse(&["control-room-game"]);
+        assert_eq!(args.data, PathBuf::from("./data"));
+        assert_eq!(args.judgments, PathBuf::from("./data/judgments.jsonl"));
+        assert_eq!(args.host, "https://openqa.opensuse.org");
+        assert_eq!(args.view, ViewKind::Room);
+        assert_eq!(args.post_host, None);
+        assert!(!args.demo);
+        let config = Config::from_args(&args, "alice".to_string());
+        assert!(config.persist);
+        assert!(config.interactive);
+        assert!(!config.screenshot_mode());
+    }
+
+    #[test]
+    fn screenshot_and_demo_modes_disable_persistence() {
+        let shot = parse(&[
+            "control-room-game",
+            "--screenshot",
+            "/tmp/out.png",
+            "--view",
+            "reveal",
+            "--job",
+            "6425244",
+        ]);
+        let config = Config::from_args(&shot, "alice".to_string());
+        assert!(config.screenshot_mode());
+        assert!(!config.persist);
+        assert!(!config.interactive);
+        assert_eq!(config.view, ViewKind::Reveal);
+        assert_eq!(config.job, Some(6425244));
+        let demo = parse(&["control-room-game", "--demo"]);
+        let config = Config::from_args(&demo, "alice".to_string());
+        assert!(!config.persist);
+        assert!(config.interactive);
+    }
+}

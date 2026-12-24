@@ -1,10 +1,38 @@
 # openQA Control Room
 
 A 3D game in which players judge failed openQA jobs and their LLM investigations.
-This repository currently contains the engine-independent `core` crate (`ocr-core`)
-and the `fetch`/`export` command-line tool (`ocr-cli`, binary `control-room`).
+The workspace contains the engine-independent `core` crate (`ocr-core`), the
+`fetch`/`export` command-line tool (`ocr-cli`, binary `control-room`), and the
+Bevy game (`game`, binary `control-room-game`).
 
 License: Apache-2.0, see `LICENSE`.
+
+## Play the game
+
+```sh
+cargo run -p ocr-game --release -- --data ./data
+```
+
+The game loads failed/softfailed job snapshots with an LLM comment from `--data`
+and places one machine per job on the factory floor. Players are pseudonymous;
+the name is generated on first start and stored in `~/.config/ocr-game/player`
+unless `--player NAME` is given. Judgments are appended to
+`--judgments` (default `./data/judgments.jsonl`).
+
+Options:
+
+- `--player NAME`: override the pseudonym.
+- `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
+- `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
+- `--demo`: play without writing judgments or posting.
+- `--screenshot PATH [--view room|inspect|question|reveal] [--job ID]`: render one
+  view for a few frames, save a PNG and exit without writing judgments or posting.
+
+### Controls (room)
+
+- Click the window to capture the mouse, `Esc` releases it.
+- `WASD` / arrow keys move, mouse looks around.
+- Aim at a machine; the prompt shows its job. `E` inspects it.
 
 ## Commands
 

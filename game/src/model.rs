@@ -1,0 +1,1198 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use ocr_core::{
+    Cause, CauseRating, EvidenceMark, GateRating, Judgment, LlmComment, MissingReason,
+    ProductDefect, ReasonRating, Severity, Snapshot,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MachineOutcome {
+    Fire,
+    Alarm,
+    Smoke,
+    Safe,
+}
+
+impl MachineOutcome {
+    pub fn from_product_defect(defect: ProductDefect) -> Self {
+        match defect {
+            ProductDefect::Yes => Self::Alarm,
+            ProductDefect::No => Self::Safe,
+            ProductDefect::Unproven => Self::Smoke,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fire => "UNJUDGED — FIRE",
+            Self::Alarm => "PRODUCT DEFECT — ALARM",
+            Self::Smoke => "UNPROVEN — SMOKE (NOT SAFE)",
+            Self::Safe => "NO PRODUCT DEFECT — CLEAR",
+        }
+    }
+
+    pub fn is_safe(self) -> bool {
+        self == Self::Safe
+    }
+}
+
+pub fn outcome_from_judgment(judgment: &Judgment) -> MachineOutcome {
+    MachineOutcome::from_product_defect(judgment.product_defect())
+}
+
+pub fn existing_job_defects(judgments: &[Judgment], player: &str) -> BTreeMap<u64, ProductDefect> {
+    let mut latest = BTreeMap::new();
+    for judgment in judgments {
+        if judgment.player == player {
+            latest.insert(judgment.job_id, judgment.product_defect());
+        }
+    }
+    latest
+}
+
+pub fn score_for_player(judgments: &[Judgment], player: &str) -> u32 {
+    let mut latest: BTreeMap<u64, u32> = BTreeMap::new();
+    for judgment in judgments {
+        if judgment.player == player {
+            latest.insert(judgment.job_id, judgment.score());
+        }
+    }
+    latest.values().sum()
+}
+
+pub fn machine_label(test_name: &str, job_id: u64, outcome: MachineOutcome) -> String {
+    let title = wrap_text(test_name, 18).join("\n");
+    format!("{title}\n#{job_id} · {}", outcome.label())
+}
+
+pub fn layout_positions(
+    count: usize,
+    columns: usize,
+    spacing_x: f32,
+    spacing_z: f32,
+) -> Vec<[f32; 3]> {
+    if count == 0 || columns == 0 {
+        return Vec::new();
+    }
+    let rows = count.div_ceil(columns);
+    let mut positions = Vec::with_capacity(count);
+    for index in 0..count {
+        let row = index / columns;
+        let column = index % columns;
+        let items_in_row = if row + 1 == rows {
+            count - row * columns
+        } else {
+            columns
+        };
+        let x = (column as f32 - (items_in_row as f32 - 1.0) / 2.0) * spacing_x;
+        let z = (row as f32 - (rows as f32 - 1.0) / 2.0) * spacing_z;
+        positions.push([x, 0.0, z]);
+    }
+    positions
+}
+
+pub fn pick_machine(
+    origin: [f32; 3],
+    forward: [f32; 3],
+    positions: &[[f32; 3]],
+    max_distance: f32,
+) -> Option<usize> {
+    let length =
+        (forward[0] * forward[0] + forward[1] * forward[1] + forward[2] * forward[2]).sqrt();
+    if length <= f32::EPSILON {
+        return None;
+    }
+    let dir = [
+        forward[0] / length,
+        forward[1] / length,
+        forward[2] / length,
+    ];
+    let half = [1.05, 1.6, 0.95];
+    let center_y = 1.55;
+    let mut best: Option<(usize, f32)> = None;
+    for (index, position) in positions.iter().enumerate() {
+        let center = [position[0], center_y, position[2]];
+        let min = [
+            center[0] - half[0],
+            center[1] - half[1],
+            center[2] - half[2],
+        ];
+        let max = [
+            center[0] + half[0],
+            center[1] + half[1],
+            center[2] + half[2],
+        ];
+        if let Some(distance) = ray_box(origin, dir, min, max)
+            && distance <= max_distance
+            && best.is_none_or(|(_, best_d)| distance < best_d)
+        {
+            best = Some((index, distance));
+        }
+    }
+    best.map(|(index, _)| index)
+}
+
+fn ray_box(origin: [f32; 3], dir: [f32; 3], min: [f32; 3], max: [f32; 3]) -> Option<f32> {
+    let mut near = f32::NEG_INFINITY;
+    let mut far = f32::INFINITY;
+    for axis in 0..3 {
+        if dir[axis].abs() < 1e-6 {
+            if origin[axis] < min[axis] || origin[axis] > max[axis] {
+                return None;
+            }
+            continue;
+        }
+        let mut t1 = (min[axis] - origin[axis]) / dir[axis];
+        let mut t2 = (max[axis] - origin[axis]) / dir[axis];
+        if t1 > t2 {
+            std::mem::swap(&mut t1, &mut t2);
+        }
+        near = near.max(t1);
+        far = far.min(t2);
+        if near > far {
+            return None;
+        }
+    }
+    if far < 0.0 {
+        return None;
+    }
+    Some(if near >= 0.0 { near } else { far })
+}
+
+pub fn blocked_by_machine(position: [f32; 2], machines: &[[f32; 3]], radius: f32) -> bool {
+    machines.iter().any(|machine| {
+        let dx = (position[0] - machine[0]).abs();
+        let dz = (position[1] - machine[2]).abs();
+        dx < 1.05 + radius && dz < 0.95 + radius
+    })
+}
+
+pub fn wall_text(text: &str, max_chars: usize) -> Vec<String> {
+    wrap_text(text, max_chars)
+}
+
+pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(1);
+    let mut lines = Vec::new();
+    for source in text.split('\n') {
+        if source.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut current_len = 0usize;
+        for ch in source.chars() {
+            if ch == '\r' {
+                continue;
+            }
+            if current_len == limit {
+                if ch == ' ' {
+                    lines.push(current.trim_end().to_string());
+                    current.clear();
+                    current_len = 0;
+                    continue;
+                }
+                if let Some(split) = current.rfind(' ') {
+                    let tail = current.split_off(split + 1);
+                    lines.push(current.trim_end().to_string());
+                    current = tail;
+                    current_len = current.chars().count();
+                } else {
+                    lines.push(std::mem::take(&mut current));
+                    current_len = 0;
+                }
+            }
+            current.push(ch);
+            current_len += 1;
+        }
+        lines.push(current.trim_end().to_string());
+    }
+    lines
+}
+
+pub fn select_log_range(anchor: u32, focus: u32) -> (u32, u32) {
+    if anchor <= focus {
+        (anchor.max(1), focus.max(1))
+    } else {
+        (focus.max(1), anchor.max(1))
+    }
+}
+
+pub fn clamped_scroll(current: f32, delta: f32, content: f32, viewport: f32) -> f32 {
+    let max = (content - viewport).max(0.0);
+    (current + delta).clamp(0.0, max)
+}
+
+pub fn rect_from_normalized(
+    start: (f32, f32),
+    end: (f32, f32),
+    pixels: (u32, u32),
+) -> Option<(u32, u32, u32, u32)> {
+    if pixels.0 == 0 || pixels.1 == 0 {
+        return None;
+    }
+    let x0 = (start.0.min(end.0) + 0.5).clamp(0.0, 1.0);
+    let x1 = (start.0.max(end.0) + 0.5).clamp(0.0, 1.0);
+    let y0 = (start.1.min(end.1) + 0.5).clamp(0.0, 1.0);
+    let y1 = (start.1.max(end.1) + 0.5).clamp(0.0, 1.0);
+    let width_f = pixels.0 as f32;
+    let height_f = pixels.1 as f32;
+    let left = (x0 * width_f + 1e-4).floor().clamp(0.0, width_f) as u32;
+    let right = (x1 * width_f - 1e-4).ceil().clamp(0.0, width_f) as u32;
+    let top = (y0 * height_f + 1e-4).floor().clamp(0.0, height_f) as u32;
+    let bottom = (y1 * height_f - 1e-4).ceil().clamp(0.0, height_f) as u32;
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((left, top, right - left, bottom - top))
+}
+
+pub fn log_evidence_mark(file: &str, anchor: u32, focus: u32) -> EvidenceMark {
+    let (start_line, end_line) = select_log_range(anchor, focus);
+    EvidenceMark::LogLineRange {
+        file: file.to_string(),
+        start_line,
+        end_line,
+    }
+}
+
+pub fn fit_size(pixels: (u32, u32), max_width: f32, max_height: f32) -> (f32, f32) {
+    if pixels.0 == 0 || pixels.1 == 0 {
+        return (max_width, max_height);
+    }
+    let width = pixels.0 as f32;
+    let height = pixels.1 as f32;
+    let scale = (max_width / width).min(max_height / height).min(1.0);
+    (width * scale, height * scale)
+}
+
+pub fn job_url(host: &str, job_id: u64) -> String {
+    format!("{}/tests/{job_id}", host.trim_end_matches('/'))
+}
+
+pub fn pseudonym_from_bytes(bytes: &[u8]) -> String {
+    const ADJECTIVES: [&str; 16] = [
+        "amber", "brisk", "calm", "daring", "eager", "fuzzy", "gentle", "humble", "jolly", "keen",
+        "lucky", "mellow", "nimble", "quiet", "steady", "witty",
+    ];
+    const NOUNS: [&str; 16] = [
+        "badger", "comet", "dingo", "ember", "falcon", "gecko", "heron", "ibex", "jackal", "koala",
+        "lemur", "marten", "osprey", "panda", "quokka", "raven",
+    ];
+    let first = bytes.first().copied().unwrap_or(0) as usize;
+    let second = bytes.get(1).copied().unwrap_or(1) as usize;
+    format!(
+        "{}-{}",
+        ADJECTIVES[first % ADJECTIVES.len()],
+        NOUNS[second % NOUNS.len()]
+    )
+}
+
+pub fn default_player_file() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    home.join(".config/ocr-game/player")
+}
+
+pub fn resolve_player(explicit: Option<&str>, file: &Path) -> String {
+    if let Some(name) = explicit {
+        let trimmed = name.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    if let Ok(existing) = fs::read_to_string(file) {
+        let trimmed = existing.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    let mut seed = [0u8; 2];
+    let filled = fs::File::open("/dev/urandom")
+        .and_then(|mut handle| io::Read::read_exact(&mut handle, &mut seed))
+        .is_ok();
+    if !filled {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_nanos())
+            .unwrap_or(0);
+        let mixed = nanos as u64 ^ ((std::process::id() as u64) << 17);
+        seed = mixed.to_le_bytes()[..2].try_into().unwrap_or([7, 11]);
+    }
+    let name = pseudonym_from_bytes(&seed);
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(file, format!("{name}\n"));
+    name
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CommentIds {
+    #[serde(default)]
+    entries: BTreeMap<String, u64>,
+}
+
+impl CommentIds {
+    fn key(host: &str, player: &str, job_id: u64) -> String {
+        format!("{}|{}|{}", host.trim_end_matches('/'), player, job_id)
+    }
+
+    pub fn get(&self, host: &str, player: &str, job_id: u64) -> Option<u64> {
+        self.entries.get(&Self::key(host, player, job_id)).copied()
+    }
+
+    pub fn set(&mut self, host: &str, player: &str, job_id: u64, comment_id: u64) {
+        self.entries
+            .insert(Self::key(host, player, job_id), comment_id);
+    }
+
+    pub fn load(path: &Path) -> Self {
+        fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        fs::write(path, format!("{text}\n"))
+    }
+}
+
+pub fn comments_sidecar_path(judgments: &Path) -> PathBuf {
+    let mut value = judgments.as_os_str().to_owned();
+    value.push(".comments.json");
+    PathBuf::from(value)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CauseChoice {
+    AgreeWithLlm,
+    Keep(Cause),
+    Revise(Cause),
+}
+
+impl CauseChoice {
+    pub fn rating(&self) -> CauseRating {
+        match self {
+            Self::AgreeWithLlm => CauseRating::Agree,
+            Self::Keep(_) => CauseRating::DisagreeKeep,
+            Self::Revise(cause) => CauseRating::Revised(*cause),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Self::AgreeWithLlm => "Agree with LLM classification".to_string(),
+            Self::Keep(cause) => format!("Keep my cause: {}", cause.as_str()),
+            Self::Revise(cause) => format!("Change to: {}", cause.as_str()),
+        }
+    }
+}
+
+pub fn cause_choices(matches: Option<bool>, blind: Cause) -> Vec<CauseChoice> {
+    if matches == Some(true) {
+        return vec![CauseChoice::AgreeWithLlm];
+    }
+    let mut choices = vec![CauseChoice::Keep(blind)];
+    for cause in [Cause::Infrastructure, Cause::Test, Cause::Product] {
+        if cause != blind {
+            choices.push(CauseChoice::Revise(cause));
+        }
+    }
+    choices
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RatingDraft {
+    pub cause: Option<CauseRating>,
+    pub bisect: Option<GateRating>,
+    pub restart: Option<GateRating>,
+    pub reasons: Option<ReasonRating>,
+    pub note: String,
+    pub note_editing: bool,
+}
+
+impl RatingDraft {
+    pub fn to_rating(&self) -> Option<ocr_core::Rating> {
+        let note = self.note.trim();
+        Some(ocr_core::Rating {
+            cause: self.cause.clone()?,
+            bisect: self.bisect?,
+            restart: self.restart?,
+            reasons: self.reasons?,
+            note: if note.is_empty() {
+                None
+            } else {
+                Some(note.to_string())
+            },
+        })
+    }
+}
+
+pub fn toggle_gate(current: Option<GateRating>, value: GateRating) -> GateRating {
+    match current {
+        Some(existing) if existing == value => {
+            if value == GateRating::Right {
+                GateRating::Wrong
+            } else {
+                GateRating::Right
+            }
+        }
+        Some(existing) => existing,
+        None => value,
+    }
+}
+
+pub fn cycle_reason(current: Option<ReasonRating>) -> ReasonRating {
+    match current {
+        Some(ReasonRating::Grounded) => ReasonRating::MissedCause,
+        Some(ReasonRating::MissedCause) => ReasonRating::MadeUp,
+        _ => ReasonRating::Grounded,
+    }
+}
+
+pub fn fact_rows(snapshot: &Snapshot) -> Vec<(String, String)> {
+    let mut rows = vec![
+        ("Job".to_string(), snapshot.job_id.to_string()),
+        ("Result".to_string(), snapshot.result.clone()),
+        ("Novelty".to_string(), snapshot.novelty.as_str().to_string()),
+        (
+            "Group".to_string(),
+            snapshot
+                .group
+                .clone()
+                .unwrap_or_else(|| "unknown".to_string()),
+        ),
+        (
+            "Test".to_string(),
+            snapshot
+                .test
+                .clone()
+                .unwrap_or_else(|| snapshot.name.clone()),
+        ),
+    ];
+    const KEYS: [&str; 9] = [
+        "DISTRI",
+        "VERSION",
+        "FLAVOR",
+        "ARCH",
+        "BUILD",
+        "MACHINE",
+        "WORKER_CLASS",
+        "TEST_SUITE_NAME",
+        "DESKTOP",
+    ];
+    for key in KEYS {
+        if let Some(value) = snapshot.settings.get(key) {
+            rows.push((key.to_string(), value.clone()));
+        }
+    }
+    rows
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogSource {
+    pub label: String,
+    pub file: String,
+    pub lines: Vec<String>,
+}
+
+pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
+    let mut sources = Vec::new();
+    for module in &snapshot.failing_modules {
+        if let Some(text) = module.autoinst_log_excerpt.as_deref()
+            && !text.trim().is_empty()
+        {
+            sources.push(LogSource {
+                label: format!("autoinst-log.txt · {}", module.name),
+                file: "autoinst-log.txt".to_string(),
+                lines: text.lines().map(ToString::to_string).collect(),
+            });
+        }
+    }
+    if let Some(text) = snapshot.serial_log_excerpt.as_deref()
+        && !text.trim().is_empty()
+    {
+        sources.push(LogSource {
+            label: "serial-log.txt".to_string(),
+            file: "serial-log.txt".to_string(),
+            lines: text.lines().map(ToString::to_string).collect(),
+        });
+    }
+    sources
+}
+
+pub fn step_entries(snapshot: &Snapshot, limit: usize) -> Vec<String> {
+    let mut entries = Vec::new();
+    for module in &snapshot.failing_modules {
+        for detail in &module.details {
+            let result = detail.result.as_deref().unwrap_or("");
+            let text = detail
+                .text
+                .as_deref()
+                .or(detail.text_data.as_deref())
+                .unwrap_or("")
+                .trim();
+            let is_failure = matches!(result, "fail" | "softfail");
+            if text.is_empty() && !is_failure {
+                continue;
+            }
+            let title = detail
+                .display_title
+                .as_deref()
+                .or(detail.title.as_deref())
+                .unwrap_or(module.name.as_str());
+            let number = detail
+                .num
+                .map(|num| num.to_string())
+                .unwrap_or_else(|| "?".to_string());
+            let mut block = format!("#{number} [{result}] {title}");
+            if !text.is_empty() {
+                block.push('\n');
+                block.push_str(text);
+            }
+            entries.push(block);
+        }
+    }
+    if entries.len() > limit {
+        entries.drain(..entries.len() - limit);
+    }
+    entries
+}
+
+pub fn failing_screenshot_index(snapshot: &Snapshot) -> Option<usize> {
+    if snapshot.screenshots.is_empty() {
+        return None;
+    }
+    for module in &snapshot.failing_modules {
+        for detail in module.details.iter().rev() {
+            if let Some(file) = detail.screenshot_file.as_deref()
+                && let Some(index) = snapshot.screenshots.iter().position(|item| item == file)
+            {
+                return Some(index);
+            }
+        }
+    }
+    Some(snapshot.screenshots.len() - 1)
+}
+
+pub fn needle_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Option<usize> {
+    for module in &snapshot.failing_modules {
+        for detail in module.details.iter().rev() {
+            if let Some(file) = detail.needle_image_file.as_deref()
+                && let Some(index) = snapshot.needle_images.iter().position(|item| item == file)
+            {
+                return Some(index);
+            }
+        }
+    }
+    if snapshot.needle_images.is_empty() {
+        None
+    } else if snapshot.needle_images.len() == snapshot.screenshots.len() {
+        Some(shot_index.min(snapshot.needle_images.len() - 1))
+    } else {
+        Some(0)
+    }
+}
+
+pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
+    let mut lines = Vec::new();
+    if !llm.summary.trim().is_empty() {
+        lines.push("Summary:".to_string());
+        lines.extend(wrap_text(llm.summary.trim(), 92));
+    }
+    let mut facts = Vec::new();
+    if let Some(cause) = llm.classification {
+        facts.push(format!("classification: {}", cause.as_str()));
+    }
+    if let Some(defect) = llm.product_defect {
+        facts.push(format!("product defect: {}", defect.as_str()));
+    }
+    if let Some(evidence) = llm.evidence {
+        facts.push(format!("evidence: {}", evidence.as_str()));
+    }
+    if let Some(severity) = llm.severity {
+        facts.push(format!("severity: {}", severity.as_str()));
+    }
+    if let Some(bisect) = llm.bisect {
+        facts.push(format!("BISECT: {}", if bisect { "yes" } else { "no" }));
+    }
+    if let Some(restart) = llm.restart {
+        facts.push(format!("Restart: {}", if restart { "yes" } else { "no" }));
+    }
+    if let Some(action) = llm.action.as_deref() {
+        facts.push(format!("action: {action}"));
+    }
+    if !facts.is_empty() {
+        lines.push(format!("LLM: {}", facts.join(" · ")));
+    }
+    lines
+}
+
+pub fn prompt_for_outcome(product_defect: ProductDefect) -> String {
+    match product_defect {
+        ProductDefect::Yes => "ALARM — product defect proven".to_string(),
+        ProductDefect::No => "FIRE OUT — no product defect".to_string(),
+        ProductDefect::Unproven => "SMOKE — unproven, NOT safe".to_string(),
+    }
+}
+
+pub fn outcome_hint(outcome: MachineOutcome) -> &'static str {
+    match outcome {
+        MachineOutcome::Fire => "Unjudged: fire burns until you judge this job.",
+        MachineOutcome::Alarm => "Product defect confirmed: alarm light is spinning.",
+        MachineOutcome::Smoke => "Unproven evidence: smoke remains, never shown as safe.",
+        MachineOutcome::Safe => "No product defect: fire is out.",
+    }
+}
+
+pub fn post_host_configured(host: Option<&str>) -> bool {
+    host.is_some_and(|value| !value.trim().is_empty())
+}
+
+pub fn missing_reason_choices() -> [(MissingReason, &'static str); 3] {
+    [
+        (
+            MissingReason::TestReportsNothing,
+            "The test reports nothing useful",
+        ),
+        (
+            MissingReason::FileNotUploaded,
+            "A needed file was not uploaded",
+        ),
+        (MissingReason::Unknown, "Unknown"),
+    ]
+}
+
+pub fn severity_choices() -> [(Severity, &'static str); 3] {
+    [
+        (Severity::Critical, "Critical"),
+        (Severity::NonCritical, "Non-critical"),
+        (Severity::Unknown, "Unknown"),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocr_core::{Novelty, QUESTIONS, Question};
+    use std::collections::BTreeMap;
+
+    fn sample_llm() -> LlmComment {
+        LlmComment {
+            raw: "**LLM Investigation summary:** cause: test\nsummary line".to_string(),
+            summary: "summary line".to_string(),
+            classification: Some(Cause::Test),
+            product_defect: Some(ProductDefect::No),
+            evidence: Some(ocr_core::Evidence::Decisive),
+            severity: Some(Severity::NonCritical),
+            novelty: Some(Novelty::Recurring),
+            action: Some("none".to_string()),
+            bisect: Some(false),
+            restart: Some(true),
+        }
+    }
+
+    fn sample_snapshot() -> Snapshot {
+        let mut settings = BTreeMap::new();
+        settings.insert("DISTRI".to_string(), "opensuse".to_string());
+        settings.insert("VERSION".to_string(), "Tumbleweed".to_string());
+        settings.insert("IGNORED".to_string(), "x".to_string());
+        Snapshot {
+            job_id: 42,
+            name: "opensuse-Tumbleweed-job".to_string(),
+            test: Some("install_only".to_string()),
+            result: "failed".to_string(),
+            group: Some("openSUSE Tumbleweed".to_string()),
+            group_id: Some(1),
+            settings,
+            fetched_at: "now".to_string(),
+            novelty: Novelty::New,
+            llm_comment: sample_llm(),
+            failing_modules: vec![ocr_core::FailingModule {
+                name: "install_only".to_string(),
+                category: Some("test".to_string()),
+                result: "fail".to_string(),
+                details: vec![
+                    ocr_core::StepDetail {
+                        num: Some(2),
+                        display_title: Some("boot".to_string()),
+                        result: Some("fail".to_string()),
+                        text: Some("boom".to_string()),
+                        screenshot_file: Some("screenshots/boot-2.png".to_string()),
+                        needle_image_file: Some("needles/boot.png".to_string()),
+                        ..Default::default()
+                    },
+                    ocr_core::StepDetail {
+                        num: Some(1),
+                        result: Some("ok".to_string()),
+                        text: None,
+                        ..Default::default()
+                    },
+                ],
+                autoinst_log_excerpt: Some("line one\nline two".to_string()),
+            }],
+            screenshots: vec![
+                "screenshots/boot-1.png".to_string(),
+                "screenshots/boot-2.png".to_string(),
+            ],
+            needle_images: vec!["needles/a.png".to_string(), "needles/boot.png".to_string()],
+            serial_log_excerpt: Some("serial line".to_string()),
+        }
+    }
+
+    fn sample_judgment(player: &str, defect: ProductDefect) -> Judgment {
+        let cause = match defect {
+            ProductDefect::Yes => Cause::Product,
+            _ => Cause::Test,
+        };
+        let evidence = match defect {
+            ProductDefect::Unproven => ocr_core::Evidence::Insufficient,
+            _ => ocr_core::Evidence::Decisive,
+        };
+        Judgment {
+            job_id: 42,
+            test_name: "install_only".to_string(),
+            player: player.to_string(),
+            definitions_version: "1".to_string(),
+            blind_cause: cause,
+            cause,
+            evidence,
+            evidence_mark: if evidence == ocr_core::Evidence::Decisive {
+                Some(EvidenceMark::LogLineRange {
+                    file: "autoinst-log.txt".to_string(),
+                    start_line: 1,
+                    end_line: 1,
+                })
+            } else {
+                None
+            },
+            missing_reason: if evidence == ocr_core::Evidence::Insufficient {
+                Some(MissingReason::Unknown)
+            } else {
+                None
+            },
+            severity: Severity::NonCritical,
+            cause_rating: CauseRating::DisagreeKeep,
+            bisect: GateRating::Right,
+            restart: GateRating::Wrong,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        }
+    }
+
+    #[test]
+    fn outcome_mapping_covers_all_defects() {
+        assert_eq!(
+            MachineOutcome::from_product_defect(ProductDefect::Yes),
+            MachineOutcome::Alarm
+        );
+        assert_eq!(
+            MachineOutcome::from_product_defect(ProductDefect::No),
+            MachineOutcome::Safe
+        );
+        assert_eq!(
+            MachineOutcome::from_product_defect(ProductDefect::Unproven),
+            MachineOutcome::Smoke
+        );
+        assert!(MachineOutcome::Safe.is_safe());
+        assert!(!MachineOutcome::Smoke.is_safe());
+        assert!(MachineOutcome::Smoke.label().contains("NOT SAFE"));
+        assert!(MachineOutcome::Fire.label().contains("UNJUDGED"));
+        assert_eq!(
+            prompt_for_outcome(ProductDefect::Unproven),
+            "SMOKE — unproven, NOT safe"
+        );
+        assert!(outcome_hint(MachineOutcome::Alarm).contains("alarm"));
+    }
+
+    #[test]
+    fn existing_defects_last_judgment_wins_per_player() {
+        let judgments = vec![
+            sample_judgment("alice", ProductDefect::Yes),
+            sample_judgment("bob", ProductDefect::No),
+            sample_judgment("alice", ProductDefect::Unproven),
+        ];
+        let defects = existing_job_defects(&judgments, "alice");
+        assert_eq!(defects.get(&42), Some(&ProductDefect::Unproven));
+        assert_eq!(score_for_player(&judgments, "alice"), 0);
+        let mut evidenced = sample_judgment("alice", ProductDefect::Yes);
+        evidenced.evidence_mark = Some(EvidenceMark::LogLineRange {
+            file: "autoinst-log.txt".to_string(),
+            start_line: 2,
+            end_line: 3,
+        });
+        assert_eq!(score_for_player(&[evidenced.clone()], "alice"), 10);
+        assert_eq!(outcome_from_judgment(&evidenced), MachineOutcome::Alarm);
+    }
+
+    #[test]
+    fn layout_centers_rows_and_respects_incomplete_last_row() {
+        assert!(layout_positions(0, 5, 4.0, 4.0).is_empty());
+        let positions = layout_positions(7, 5, 4.0, 6.0);
+        assert_eq!(positions.len(), 7);
+        assert_eq!(positions[0], [-8.0, 0.0, -3.0]);
+        assert_eq!(positions[4], [8.0, 0.0, -3.0]);
+        assert_eq!(positions[5], [-2.0, 0.0, 3.0]);
+        assert_eq!(positions[6], [2.0, 0.0, 3.0]);
+    }
+
+    #[test]
+    fn pick_machine_hits_box_and_ignores_behind() {
+        let positions = vec![[0.0, 0.0, 0.0], [5.0, 0.0, 0.0]];
+        assert_eq!(
+            pick_machine([0.0, 1.5, 8.0], [0.0, 0.0, -1.0], &positions, 10.0),
+            Some(0)
+        );
+        assert_eq!(
+            pick_machine([0.0, 1.5, 8.0], [0.0, 0.0, -1.0], &positions, 3.0),
+            None
+        );
+        assert_eq!(
+            pick_machine([5.0, 1.5, 8.0], [0.0, 0.0, -1.0], &positions, 10.0),
+            Some(1)
+        );
+        assert_eq!(
+            pick_machine([0.0, 1.5, -8.0], [0.0, 0.0, -1.0], &positions, 10.0),
+            None
+        );
+        assert_eq!(
+            pick_machine([0.0, 1.5, 8.0], [0.0, 0.0, 0.0], &positions, 10.0),
+            None
+        );
+        assert_eq!(
+            pick_machine([0.0, 1.5, 8.0], [0.0, 1.0, 0.0], &positions, 10.0),
+            None
+        );
+    }
+
+    #[test]
+    fn collision_detects_machine_footprints() {
+        let machines = vec![[0.0, 0.0, 0.0]];
+        assert!(blocked_by_machine([0.0, 0.0], &machines, 0.5));
+        assert!(!blocked_by_machine([3.0, 0.0], &machines, 0.5));
+    }
+
+    #[test]
+    fn wrap_text_breaks_words_and_long_tokens() {
+        assert_eq!(
+            wrap_text("hello world again", 11),
+            vec!["hello world".to_string(), "again".to_string()]
+        );
+        assert_eq!(
+            wrap_text("abcdefghij", 4),
+            vec!["abcd".to_string(), "efgh".to_string(), "ij".to_string()]
+        );
+        assert_eq!(
+            wrap_text("a\n\nb", 5),
+            vec!["a".to_string(), String::new(), "b".to_string()]
+        );
+        assert_eq!(
+            wrap_text("äöüß", 2),
+            vec!["äö".to_string(), "üß".to_string()]
+        );
+        assert_eq!(wrap_text("x", 0), vec!["x".to_string()]);
+        assert_eq!(
+            wrap_text("a\r\nb", 5),
+            vec!["a".to_string(), "b".to_string()]
+        );
+    }
+
+    #[test]
+    fn select_log_range_normalizes_order() {
+        assert_eq!(select_log_range(3, 7), (3, 7));
+        assert_eq!(select_log_range(9, 4), (4, 9));
+        assert_eq!(select_log_range(0, 0), (1, 1));
+    }
+
+    #[test]
+    fn scroll_clamps_to_content_bounds() {
+        assert_eq!(clamped_scroll(0.0, 20.0, 100.0, 30.0), 20.0);
+        assert_eq!(clamped_scroll(65.0, 20.0, 100.0, 30.0), 70.0);
+        assert_eq!(clamped_scroll(10.0, -50.0, 100.0, 30.0), 0.0);
+        assert_eq!(clamped_scroll(5.0, 10.0, 20.0, 50.0), 0.0);
+    }
+
+    #[test]
+    fn rect_from_normalized_converts_to_top_left_pixels() {
+        assert_eq!(
+            rect_from_normalized((-0.5, -0.5), (0.5, 0.5), (200, 100)),
+            Some((0, 0, 200, 100))
+        );
+        assert_eq!(
+            rect_from_normalized((0.0, 0.0), (-0.5, -0.5), (200, 100)),
+            Some((0, 0, 100, 50))
+        );
+        assert_eq!(
+            rect_from_normalized((-0.3, 0.1), (0.3, -0.1), (100, 50)),
+            Some((20, 20, 60, 10))
+        );
+        assert_eq!(
+            rect_from_normalized((0.2, 0.2), (0.2, 0.2), (100, 100)),
+            None
+        );
+        assert_eq!(rect_from_normalized((-0.5, -0.5), (0.5, 0.5), (0, 0)), None);
+        assert_eq!(
+            rect_from_normalized((-2.0, -2.0), (2.0, 2.0), (10, 10)),
+            Some((0, 0, 10, 10))
+        );
+    }
+
+    #[test]
+    fn evidence_marks_use_selected_range_and_file() {
+        assert_eq!(
+            log_evidence_mark("autoinst-log.txt", 4, 2),
+            EvidenceMark::LogLineRange {
+                file: "autoinst-log.txt".to_string(),
+                start_line: 2,
+                end_line: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn fit_size_preserves_aspect_and_caps_to_box() {
+        assert_eq!(fit_size((800, 600), 400.0, 300.0), (400.0, 300.0));
+        assert_eq!(fit_size((400, 800), 300.0, 300.0), (150.0, 300.0));
+        assert_eq!(fit_size((100, 100), 400.0, 300.0), (100.0, 100.0));
+        assert_eq!(fit_size((0, 0), 400.0, 300.0), (400.0, 300.0));
+    }
+
+    #[test]
+    fn job_url_trims_trailing_slash() {
+        assert_eq!(
+            job_url("https://openqa.opensuse.org/", 123),
+            "https://openqa.opensuse.org/tests/123"
+        );
+        assert_eq!(job_url("http://localhost", 7), "http://localhost/tests/7");
+    }
+
+    #[test]
+    fn pseudonym_is_deterministic_and_persisted() {
+        assert_eq!(pseudonym_from_bytes(&[0, 0]), "amber-badger");
+        assert_eq!(pseudonym_from_bytes(&[1, 2]), "brisk-dingo");
+        assert_eq!(pseudonym_from_bytes(&[]), "amber-comet");
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("player");
+        let generated = resolve_player(None, &file);
+        assert!(!generated.is_empty());
+        assert_eq!(resolve_player(None, &file), generated);
+        assert_eq!(resolve_player(Some("alice"), &file), "alice");
+        assert_eq!(resolve_player(Some("  "), &file), generated);
+    }
+
+    #[test]
+    fn comment_ids_roundtrip_and_sidecar_path() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("state/comments.json");
+        let mut ids = CommentIds::load(&path);
+        assert_eq!(ids.get("https://o3/", "alice", 42), None);
+        ids.set("https://o3/", "alice", 42, 9);
+        assert_eq!(ids.get("https://o3", "alice", 42), Some(9));
+        ids.save(&path).expect("save");
+        let loaded = CommentIds::load(&path);
+        assert_eq!(loaded.get("https://o3", "alice", 42), Some(9));
+        assert_eq!(
+            comments_sidecar_path(Path::new("/tmp/judgments.jsonl")),
+            PathBuf::from("/tmp/judgments.jsonl.comments.json")
+        );
+        let broken = dir.path().join("broken.json");
+        fs::write(&broken, "{").expect("write");
+        assert!(CommentIds::load(&broken).entries.is_empty());
+    }
+
+    #[test]
+    fn cause_choices_follow_llm_agreement_rule() {
+        assert_eq!(
+            cause_choices(Some(true), Cause::Test),
+            vec![CauseChoice::AgreeWithLlm]
+        );
+        assert_eq!(CauseChoice::AgreeWithLlm.rating(), CauseRating::Agree);
+        let mismatch = cause_choices(Some(false), Cause::Test);
+        assert_eq!(mismatch.len(), 3);
+        assert_eq!(mismatch[0], CauseChoice::Keep(Cause::Test));
+        assert_eq!(mismatch[0].rating(), CauseRating::DisagreeKeep);
+        assert_eq!(mismatch[0].label(), "Keep my cause: test");
+        assert_eq!(mismatch[1], CauseChoice::Revise(Cause::Infrastructure));
+        assert_eq!(
+            CauseChoice::Revise(Cause::Product).rating(),
+            CauseRating::Revised(Cause::Product)
+        );
+        assert_eq!(
+            CauseChoice::Revise(Cause::Product).label(),
+            "Change to: product"
+        );
+        assert_eq!(cause_choices(None, Cause::Product).len(), 3);
+        assert_eq!(
+            CauseChoice::AgreeWithLlm.label(),
+            "Agree with LLM classification"
+        );
+    }
+
+    #[test]
+    fn rating_draft_requires_all_fields_and_trims_note() {
+        let mut draft = RatingDraft::default();
+        assert_eq!(draft.to_rating(), None);
+        draft.cause = Some(CauseRating::Agree);
+        assert_eq!(draft.to_rating(), None);
+        draft.bisect = Some(GateRating::Right);
+        assert_eq!(draft.to_rating(), None);
+        draft.restart = Some(GateRating::Wrong);
+        assert_eq!(draft.to_rating(), None);
+        draft.reasons = Some(ReasonRating::Grounded);
+        let rating = draft.to_rating().expect("rating");
+        assert_eq!(rating.note, None);
+        draft.note = "  note text \n".to_string();
+        let rating = draft.to_rating().expect("rating");
+        assert_eq!(rating.note.as_deref(), Some("note text"));
+    }
+
+    #[test]
+    fn toggles_cycle_through_choices() {
+        assert_eq!(toggle_gate(None, GateRating::Right), GateRating::Right);
+        assert_eq!(
+            toggle_gate(Some(GateRating::Right), GateRating::Right),
+            GateRating::Wrong
+        );
+        assert_eq!(
+            toggle_gate(Some(GateRating::Wrong), GateRating::Wrong),
+            GateRating::Right
+        );
+        assert_eq!(
+            toggle_gate(Some(GateRating::Right), GateRating::Wrong),
+            GateRating::Right
+        );
+        assert_eq!(cycle_reason(None), ReasonRating::Grounded);
+        assert_eq!(
+            cycle_reason(Some(ReasonRating::Grounded)),
+            ReasonRating::MissedCause
+        );
+        assert_eq!(
+            cycle_reason(Some(ReasonRating::MissedCause)),
+            ReasonRating::MadeUp
+        );
+        assert_eq!(
+            cycle_reason(Some(ReasonRating::MadeUp)),
+            ReasonRating::Grounded
+        );
+    }
+
+    #[test]
+    fn fact_rows_include_selected_settings() {
+        let snapshot = sample_snapshot();
+        let rows = fact_rows(&snapshot);
+        assert!(rows.contains(&("Job".to_string(), "42".to_string())));
+        assert!(rows.contains(&("Result".to_string(), "failed".to_string())));
+        assert!(rows.contains(&("Novelty".to_string(), "new".to_string())));
+        assert!(rows.contains(&("DISTRI".to_string(), "opensuse".to_string())));
+        assert!(!rows.iter().any(|(key, _)| key == "IGNORED"));
+        let mut plain = sample_snapshot();
+        plain.group = None;
+        plain.test = None;
+        assert!(fact_rows(&plain).contains(&("Group".to_string(), "unknown".to_string())));
+    }
+
+    #[test]
+    fn log_sources_pick_module_then_serial() {
+        let snapshot = sample_snapshot();
+        let sources = log_sources(&snapshot);
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].file, "autoinst-log.txt");
+        assert!(sources[0].label.contains("install_only"));
+        assert_eq!(sources[0].lines, vec!["line one", "line two"]);
+        assert_eq!(sources[1].file, "serial-log.txt");
+        let mut empty = sample_snapshot();
+        empty.failing_modules.clear();
+        empty.serial_log_excerpt = None;
+        assert!(log_sources(&empty).is_empty());
+    }
+
+    #[test]
+    fn step_entries_format_failures_and_respect_limit() {
+        let snapshot = sample_snapshot();
+        let entries = step_entries(&snapshot, 10);
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].contains("#2 [fail] boot"));
+        assert!(entries[0].contains("boom"));
+        let mut with_more = sample_snapshot();
+        if let Some(module) = with_more.failing_modules.first_mut() {
+            for index in 0..5 {
+                module.details.push(ocr_core::StepDetail {
+                    num: Some(10 + index),
+                    result: Some("ok".to_string()),
+                    text: Some(format!("extra {index}")),
+                    ..Default::default()
+                });
+            }
+        }
+        assert_eq!(step_entries(&with_more, 2).len(), 2);
+    }
+
+    #[test]
+    fn screenshot_and_needle_selection_prefer_failing_step() {
+        let snapshot = sample_snapshot();
+        assert_eq!(failing_screenshot_index(&snapshot), Some(1));
+        assert_eq!(needle_for_screenshot(&snapshot, 1), Some(1));
+        let mut no_details = sample_snapshot();
+        no_details.failing_modules.clear();
+        assert_eq!(failing_screenshot_index(&no_details), Some(1));
+        no_details.screenshots.clear();
+        assert_eq!(failing_screenshot_index(&no_details), None);
+        let mut single_needle = sample_snapshot();
+        single_needle.failing_modules.clear();
+        single_needle.needle_images = vec!["needles/only.png".to_string()];
+        assert_eq!(needle_for_screenshot(&single_needle, 1), Some(0));
+        single_needle.needle_images.clear();
+        assert_eq!(needle_for_screenshot(&single_needle, 1), None);
+    }
+
+    #[test]
+    fn reveal_lines_include_summary_and_facts() {
+        let llm = sample_llm();
+        let lines = reveal_lines(&llm);
+        assert_eq!(lines[0], "Summary:");
+        assert_eq!(lines[1], "summary line");
+        assert!(lines[2].contains("classification: test"));
+        assert!(lines[2].contains("BISECT: no"));
+        assert!(lines[2].contains("Restart: yes"));
+        let empty = LlmComment {
+            raw: String::new(),
+            summary: String::new(),
+            classification: None,
+            product_defect: None,
+            evidence: None,
+            severity: None,
+            novelty: None,
+            action: None,
+            bisect: None,
+            restart: None,
+        };
+        assert!(reveal_lines(&empty).is_empty());
+    }
+
+    #[test]
+    fn choices_and_post_host_helpers() {
+        assert!(!post_host_configured(None));
+        assert!(!post_host_configured(Some("  ")));
+        assert!(post_host_configured(Some("http://localhost")));
+        assert_eq!(missing_reason_choices().len(), 3);
+        assert_eq!(severity_choices()[1].0, Severity::NonCritical);
+        assert_eq!(QUESTIONS.len(), 3);
+        let question: &Question = &QUESTIONS[0];
+        assert!(!question.prompt.is_empty());
+        assert_eq!(
+            wall_text("one two", 4),
+            vec!["one".to_string(), "two".to_string()]
+        );
+    }
+}
