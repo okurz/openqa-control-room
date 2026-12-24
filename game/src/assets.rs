@@ -147,12 +147,23 @@ pub fn load_jobs(
     data_dir: &Path,
     images: &mut Assets<Image>,
 ) -> Result<(Vec<JobData>, Vec<String>), String> {
+    load_jobs_filtered(data_dir, images, None)
+}
+
+pub fn load_jobs_filtered(
+    data_dir: &Path,
+    images: &mut Assets<Image>,
+    job_id: Option<u64>,
+) -> Result<(Vec<JobData>, Vec<String>), String> {
     let (snapshots, warnings) =
         load_snapshots_lenient(data_dir).map_err(|error| error.to_string())?;
     let placeholder = images.add(placeholder_image());
     let placeholder_size = (640, 360);
     let mut jobs = Vec::new();
     for snapshot in snapshots {
+        if job_id.is_some_and(|job_id| snapshot.job_id != job_id) {
+            continue;
+        }
         if !matches!(snapshot.result.as_str(), "failed" | "softfailed") {
             continue;
         }
@@ -331,5 +342,25 @@ mod tests {
             old_job.log_sources[0].lines,
             vec!["excerpt line".to_string()]
         );
+    }
+
+    #[test]
+    fn load_jobs_filtered_selects_one_job() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for job_id in [7, 8] {
+            fs::create_dir_all(dir.path().join(job_id.to_string())).expect("dir");
+            fs::write(
+                dir.path().join(job_id.to_string()).join("snapshot.json"),
+                serde_json::to_string(&snapshot(job_id)).expect("json"),
+            )
+            .expect("write");
+        }
+        let mut images = Assets::<Image>::default();
+        let (jobs, warnings) = load_jobs_filtered(dir.path(), &mut images, Some(8)).expect("load");
+        assert!(warnings.is_empty());
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].snapshot.job_id, 8);
+        let (all, _) = load_jobs(dir.path(), &mut images).expect("load all");
+        assert_eq!(all.len(), 2);
     }
 }

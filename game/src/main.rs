@@ -1,7 +1,7 @@
 use bevy::prelude::*;
 use bevy::window::WindowResolution;
 use clap::Parser;
-use ocr_game::assets::{Jobs, load_jobs};
+use ocr_game::assets::{Jobs, load_jobs_filtered};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view};
@@ -77,7 +77,12 @@ fn load_jobs_system(
     mut jobs: ResMut<Jobs>,
     mut state: ResMut<UiState>,
 ) {
-    match load_jobs(&config.data_dir, &mut images) {
+    let filter = if config.screenshot_mode() {
+        config.job
+    } else {
+        None
+    };
+    match load_jobs_filtered(&config.data_dir, &mut images, filter) {
         Ok((items, warnings)) => {
             jobs.items = items;
             initialize_state(&config, &jobs, &mut state);
