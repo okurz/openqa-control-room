@@ -185,10 +185,11 @@ impl FetchOptions {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FetchSummary {
     pub fetched: usize,
     pub scanned: usize,
+    pub warnings: Vec<String>,
 }
 
 pub fn fetch_snapshots(
@@ -199,6 +200,7 @@ pub fn fetch_snapshots(
     fs::create_dir_all(data_dir)?;
     let mut fetched = 0;
     let mut scanned = 0;
+    let mut warnings = Vec::new();
     let mut offset = 0_u32;
     while fetched < options.limit {
         let jobs = client.list_jobs(options.group_id, options.batch_size, offset)?;
@@ -228,7 +230,15 @@ pub fn fetch_snapshots(
             };
             let details = client.fetch_job_details(job.id)?;
             let fetched_at = current_timestamp();
-            build_snapshot(client, data_dir, job.id, llm_comment, fetched_at, details)?;
+            build_snapshot(
+                client,
+                data_dir,
+                job.id,
+                llm_comment,
+                fetched_at,
+                details,
+                &mut warnings,
+            )?;
             fetched += 1;
         }
         offset += batch_len;
@@ -236,7 +246,11 @@ pub fn fetch_snapshots(
             break;
         }
     }
-    Ok(FetchSummary { fetched, scanned })
+    Ok(FetchSummary {
+        fetched,
+        scanned,
+        warnings,
+    })
 }
 
 fn is_failed_or_softfailed_result(result: &str) -> bool {
@@ -250,6 +264,7 @@ fn build_snapshot(
     llm_comment: LlmComment,
     fetched_at: String,
     details: serde_json::Value,
+    warnings: &mut Vec<String>,
 ) -> Result<Snapshot, Error> {
     let raw: RawJob = serde_json::from_value(details)?;
     let job_dir = data_dir.join(job_id.to_string());
@@ -319,7 +334,8 @@ fn build_snapshot(
             &mut failing,
             distri.as_deref(),
             &mut snapshot,
-        )?;
+            warnings,
+        );
         snapshot.failing_modules.push(failing);
     }
     if let Some(serial) = raw.logs.iter().find(|name| name.starts_with("serial")) {
@@ -386,16 +402,31 @@ fn save_failing_step_images(
     module: &mut FailingModule,
     distri: Option<&str>,
     snapshot: &mut Snapshot,
-) -> Result<(), Error> {
+    warnings: &mut Vec<String>,
+) {
     for index in failing_step_indices(&module.details) {
         let detail = &mut module.details[index];
         let screenshot = detail.screenshot.clone().unwrap_or_default();
-        let bytes = client.fetch_screenshot(job_id, &screenshot)?;
+        let bytes = match client.fetch_screenshot(job_id, &screenshot) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                warnings.push(format!(
+                    "Warning: skipped screenshot {screenshot} for job {job_id}: {error}"
+                ));
+                continue;
+            }
+        };
         let safe = sanitize_filename(&screenshot);
         let relative = format!("screenshots/{safe}");
         let screenshot_dir = job_dir.join("screenshots");
-        fs::create_dir_all(&screenshot_dir)?;
-        fs::write(screenshot_dir.join(&safe), &bytes)?;
+        if let Err(error) = fs::create_dir_all(&screenshot_dir)
+            .and_then(|_| fs::write(screenshot_dir.join(&safe), &bytes))
+        {
+            warnings.push(format!(
+                "Warning: could not save screenshot {screenshot} for job {job_id}: {error}"
+            ));
+            continue;
+        }
         detail.screenshot_file = Some(relative.clone());
         snapshot.screenshots.push(relative);
         let needle_name = detail
@@ -404,18 +435,30 @@ fn save_failing_step_images(
             .or_else(|| detail.needles.first().and_then(|c| c.name.clone()));
         if let Some(needle_name) = needle_name
             && let Some(distri) = distri
-            && let Some(bytes) = client.fetch_needle_image(distri, &needle_name)?
         {
-            let safe_needle = format!("{}.png", sanitize_filename(&needle_name));
-            let relative = format!("needles/{safe_needle}");
-            let needle_dir = job_dir.join("needles");
-            fs::create_dir_all(&needle_dir)?;
-            fs::write(needle_dir.join(&safe_needle), &bytes)?;
-            detail.needle_image_file = Some(relative.clone());
-            snapshot.needle_images.push(relative);
+            match client.fetch_needle_image(distri, &needle_name) {
+                Ok(Some(bytes)) => {
+                    let safe_needle = format!("{}.png", sanitize_filename(&needle_name));
+                    let relative = format!("needles/{safe_needle}");
+                    let needle_dir = job_dir.join("needles");
+                    if let Err(error) = fs::create_dir_all(&needle_dir)
+                        .and_then(|_| fs::write(needle_dir.join(&safe_needle), &bytes))
+                    {
+                        warnings.push(format!(
+                            "Warning: could not save needle {needle_name} for job {job_id}: {error}"
+                        ));
+                    } else {
+                        detail.needle_image_file = Some(relative.clone());
+                        snapshot.needle_images.push(relative);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => warnings.push(format!(
+                    "Warning: skipped needle {needle_name} for job {job_id}: {error}"
+                )),
+            }
         }
     }
-    Ok(())
 }
 
 fn step_module(line: &str) -> Option<&str> {
@@ -647,4 +690,25 @@ pub fn load_snapshots(data_dir: &Path) -> Result<Vec<Snapshot>, Error> {
     }
     snapshots.sort_by_key(|snapshot| snapshot.job_id);
     Ok(snapshots)
+}
+
+pub fn load_snapshots_lenient(data_dir: &Path) -> Result<(Vec<Snapshot>, Vec<String>), Error> {
+    let mut snapshots = Vec::new();
+    let mut warnings = Vec::new();
+    for entry in fs::read_dir(data_dir)? {
+        let entry = entry?;
+        let snapshot_path = entry.path().join("snapshot.json");
+        if !snapshot_path.is_file() {
+            continue;
+        }
+        match load_snapshot(&snapshot_path) {
+            Ok(snapshot) => snapshots.push(snapshot),
+            Err(error) => warnings.push(format!(
+                "Warning: skipped corrupt snapshot {}: {error}",
+                snapshot_path.display()
+            )),
+        }
+    }
+    snapshots.sort_by_key(|snapshot| snapshot.job_id);
+    Ok((snapshots, warnings))
 }

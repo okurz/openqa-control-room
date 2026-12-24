@@ -78,9 +78,13 @@ fn load_jobs_system(
     mut state: ResMut<UiState>,
 ) {
     match load_jobs(&config.data_dir, &mut images) {
-        Ok(items) => {
+        Ok((items, warnings)) => {
             jobs.items = items;
             initialize_state(&config, &jobs, &mut state);
+            for warning in warnings {
+                state.status.push(' ');
+                state.status.push_str(&warning);
+            }
         }
         Err(error) => {
             state.status = format!("Failed to load snapshots: {error}");

@@ -4,7 +4,7 @@ use bevy::asset::RenderAssetUsages;
 use bevy::image::Image;
 use bevy::prelude::*;
 use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
-use ocr_core::{Snapshot, is_llm_comment, load_snapshots};
+use ocr_core::{Snapshot, is_llm_comment, load_snapshots_lenient};
 
 use crate::model::{LogSource, log_sources, step_entries};
 
@@ -142,8 +142,12 @@ fn load_images(
         .collect()
 }
 
-pub fn load_jobs(data_dir: &Path, images: &mut Assets<Image>) -> Result<Vec<JobData>, String> {
-    let snapshots = load_snapshots(data_dir).map_err(|error| error.to_string())?;
+pub fn load_jobs(
+    data_dir: &Path,
+    images: &mut Assets<Image>,
+) -> Result<(Vec<JobData>, Vec<String>), String> {
+    let (snapshots, warnings) =
+        load_snapshots_lenient(data_dir).map_err(|error| error.to_string())?;
     let placeholder = images.add(placeholder_image());
     let placeholder_size = (640, 360);
     let mut jobs = Vec::new();
@@ -178,9 +182,67 @@ pub fn load_jobs(data_dir: &Path, images: &mut Assets<Image>) -> Result<Vec<JobD
             needles,
         });
     }
-    Ok(jobs)
+    Ok((jobs, warnings))
 }
 
 pub fn fallback_image(images: &mut Assets<Image>) -> Handle<Image> {
     images.add(placeholder_image())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ocr_core::{Evidence, LlmComment, Novelty, ProductDefect, Severity};
+    use std::collections::BTreeMap;
+    use std::fs;
+
+    fn snapshot(job_id: u64) -> Snapshot {
+        Snapshot {
+            job_id,
+            name: "job".to_string(),
+            test: Some("jeos".to_string()),
+            result: "failed".to_string(),
+            group: None,
+            group_id: None,
+            settings: BTreeMap::new(),
+            fetched_at: "now".to_string(),
+            novelty: Novelty::New,
+            llm_comment: LlmComment {
+                raw: "**LLM Investigation summary:** Test issue".to_string(),
+                summary: "needle mismatch".to_string(),
+                classification: Some(ocr_core::Cause::Test),
+                product_defect: Some(ProductDefect::No),
+                evidence: Some(Evidence::Decisive),
+                severity: Some(Severity::NonCritical),
+                novelty: Some(Novelty::Recurring),
+                action: None,
+                bisect: Some(false),
+                restart: Some(false),
+            },
+            failing_modules: vec![],
+            screenshots: vec![],
+            needle_images: vec![],
+            serial_log_excerpt: None,
+            serial_log_file: None,
+            serial_log_start_line: None,
+            autoinst_log_path: None,
+        }
+    }
+
+    #[test]
+    fn load_jobs_skips_corrupt_snapshot_and_warns() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("1")).expect("dir");
+        fs::create_dir_all(dir.path().join("2")).expect("dir");
+        let valid = serde_json::to_string(&snapshot(1)).expect("json");
+        fs::write(dir.path().join("1/snapshot.json"), valid).expect("write");
+        fs::write(dir.path().join("2/snapshot.json"), "{broken").expect("write");
+        let mut images = Assets::<Image>::default();
+        let (jobs, warnings) = load_jobs(dir.path(), &mut images).expect("load");
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].snapshot.job_id, 1);
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("2/snapshot.json"));
+        assert!(load_jobs(&dir.path().join("missing"), &mut images).is_err());
+    }
 }

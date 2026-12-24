@@ -114,7 +114,8 @@ fn fetches_real_shape_fixture_into_snapshot_directory() {
         summary,
         FetchSummary {
             fetched: 1,
-            scanned: 2
+            scanned: 2,
+            warnings: Vec::new()
         }
     );
     let snapshot = load_snapshot(&dir.path().join("6414862/snapshot.json")).unwrap();
@@ -187,6 +188,15 @@ fn fetches_real_shape_fixture_into_snapshot_directory() {
     assert_eq!(all.len(), 2);
     assert_eq!(all[0].job_id, 1);
     assert_eq!(all[1].job_id, 6414862);
+    fs::create_dir_all(dir.path().join("broken")).unwrap();
+    fs::write(dir.path().join("broken/snapshot.json"), "{not json").unwrap();
+    assert!(load_snapshots(dir.path()).is_err());
+    let (all, warnings) = load_snapshots_lenient(dir.path()).unwrap();
+    assert_eq!(all.len(), 2);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("broken"));
+    assert!(warnings[0].contains("skipped corrupt snapshot"));
+    assert!(load_snapshots_lenient(&dir.path().join("missing")).is_err());
 }
 
 #[test]
@@ -199,7 +209,8 @@ fn respects_limit_and_paginates() {
         zero,
         FetchSummary {
             fetched: 0,
-            scanned: 0
+            scanned: 0,
+            warnings: Vec::new()
         }
     );
     let one = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
@@ -207,7 +218,8 @@ fn respects_limit_and_paginates() {
         one,
         FetchSummary {
             fetched: 1,
-            scanned: 1
+            scanned: 1,
+            warnings: Vec::new()
         }
     );
     let empty_server = MockServer::start(|path| match path {
@@ -222,7 +234,8 @@ fn respects_limit_and_paginates() {
         empty,
         FetchSummary {
             fetched: 0,
-            scanned: 0
+            scanned: 0,
+            warnings: Vec::new()
         }
     );
 }
@@ -258,7 +271,8 @@ fn handles_small_batches_and_non_failed_jobs() {
         summary,
         FetchSummary {
             fetched: 0,
-            scanned: 2
+            scanned: 2,
+            warnings: Vec::new()
         }
     );
 }
@@ -454,7 +468,7 @@ fn skips_needle_download_when_job_has_no_distri() {
 }
 
 #[test]
-fn propagates_screenshot_download_errors() {
+fn skips_missing_screenshot_and_needle_with_warnings() {
     let server = MockServer::start(|path| {
         match path {
         "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
@@ -493,8 +507,152 @@ fn propagates_screenshot_download_errors() {
     });
     let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let result = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1));
-    assert!(result.is_err());
+    let result = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(result.fetched, 1);
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains("missing.png"));
+    let snapshot = load_snapshot(&dir.path().join("7/snapshot.json")).unwrap();
+    assert!(snapshot.screenshots.is_empty());
+    assert_eq!(snapshot.failing_modules[0].details[0].screenshot_file, None);
+}
+
+#[test]
+fn skips_failing_needle_fetch_with_warning() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":9,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/9/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/9/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 9, "name": "j", "result": "failed", "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": [],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "shot.png", "needle": "badneedle"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/9/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/9/images/shot.png" => (200, vec![1, 2, 3], "image/png"),
+        "/needles/opensuse/badneedle.png" => (500, b"err".to_vec(), "text/plain"),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let result = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(result.fetched, 1);
+    assert_eq!(result.warnings.len(), 1);
+    assert!(result.warnings[0].contains("badneedle"));
+    let snapshot = load_snapshot(&dir.path().join("9/snapshot.json")).unwrap();
+    assert_eq!(snapshot.screenshots.len(), 1);
+    assert!(snapshot.needle_images.is_empty());
+    assert_eq!(
+        snapshot.failing_modules[0].details[0].needle_image_file,
+        None
+    );
+}
+
+#[test]
+fn reports_screenshot_and_needle_save_errors_as_warnings() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":11,\"result\":\"failed\"},{\"id\":12,\"result\":\"failed\"}]}"
+                .to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/11/comments" | "/api/v1/jobs/12/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/11/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 11, "name": "j", "result": "failed", "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": [],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "shot.png"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/12/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 12, "name": "j", "result": "failed", "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": [],
+                "testresults": [
+                    {"name": "m", "result": "failed", "details": [
+                        {"result": "fail", "screenshot": "shot.png", "needle": "n1"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/11/history?previous_limit=50&next_limit=0"
+        | "/api/v1/jobs/12/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/11/images/shot.png" | "/tests/12/images/shot.png" => {
+            (200, vec![1, 2, 3], "image/png")
+        }
+        "/needles/opensuse/n1.png" => (200, vec![4, 5], "image/png"),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("11")).unwrap();
+    fs::create_dir_all(dir.path().join("12")).unwrap();
+    fs::write(dir.path().join("11/screenshots"), "block").unwrap();
+    fs::write(dir.path().join("12/needles"), "block").unwrap();
+    let summary = fetch_snapshots(
+        &client,
+        dir.path(),
+        &FetchOptions {
+            limit: 2,
+            group_id: None,
+            batch_size: 100,
+        },
+    )
+    .unwrap();
+    assert_eq!(summary.fetched, 2);
+    assert_eq!(summary.warnings.len(), 2);
+    assert!(summary.warnings[0].contains("could not save screenshot"));
+    assert!(summary.warnings[1].contains("could not save needle"));
+    let first = load_snapshot(&dir.path().join("11/snapshot.json")).unwrap();
+    assert!(first.screenshots.is_empty());
+    let second = load_snapshot(&dir.path().join("12/snapshot.json")).unwrap();
+    assert_eq!(second.screenshots.len(), 1);
+    assert!(second.needle_images.is_empty());
 }
 
 #[test]

@@ -63,11 +63,18 @@ pub fn run_fetch(args: &FetchArgs) -> Result<(), Error> {
         ..FetchOptions::default()
     };
     let summary = fetch_snapshots(&client, &args.data, &options)?;
+    print_warnings(&summary.warnings);
     eprintln!(
         "fetched {} snapshot(s) after scanning {} job(s)",
         summary.fetched, summary.scanned
     );
     Ok(())
+}
+
+fn print_warnings(warnings: &[String]) {
+    for warning in warnings {
+        eprintln!("{warning}");
+    }
 }
 
 pub fn run_export(args: &ExportArgs) -> Result<(), Error> {
@@ -105,4 +112,14 @@ pub fn run_cli(args: Vec<String>) -> Result<(), String> {
         }
     };
     run_command(cli.command).map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prints_fetch_warnings() {
+        print_warnings(&["warning one".to_string(), "warning two".to_string()]);
+    }
 }
