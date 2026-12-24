@@ -197,3 +197,32 @@ fn fetch_refresh_scans_existing_snapshot_directories() {
         .is_ok()
     );
 }
+
+#[test]
+fn audio_command_exports_music_and_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("audio");
+    assert!(
+        run_cli(args(&[
+            "control-room",
+            "audio",
+            "--out",
+            out.to_str().unwrap(),
+        ]))
+        .is_ok()
+    );
+    assert!(out.join("music_spy_lounge.wav").is_file());
+    assert!(out.join("footstep.wav").is_file());
+    assert!(out.join("achievement.wav").is_file());
+    let blocked = dir.path().join("file");
+    fs::write(&blocked, "x").unwrap();
+    assert!(
+        run_cli(args(&[
+            "control-room",
+            "audio",
+            "--out",
+            blocked.to_str().unwrap(),
+        ]))
+        .is_err()
+    );
+}

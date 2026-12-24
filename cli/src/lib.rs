@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use clap::{Args, Parser, Subcommand};
 use ocr_core::{
     ApiCredentials, AuditedDataset, Error, FetchOptions, OpenQaClient, export_agreed_judgments,
-    fetch_snapshots, load_judgments, refresh_snapshots,
+    export_audio, fetch_snapshots, load_judgments, refresh_snapshots,
 };
 
 #[derive(Debug, Parser)]
@@ -22,6 +22,13 @@ struct Cli {
 enum Command {
     Fetch(FetchArgs),
     Export(ExportArgs),
+    Audio(AudioArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct AudioArgs {
+    #[arg(long, default_value = "./audio")]
+    pub out: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -56,6 +63,7 @@ fn run_command(command: Command) -> Result<(), Error> {
     match command {
         Command::Fetch(args) => run_fetch(&args),
         Command::Export(args) => run_export(&args),
+        Command::Audio(args) => run_audio(&args),
     }
 }
 
@@ -116,6 +124,21 @@ pub fn run_export(args: &ExportArgs) -> Result<(), Error> {
     match &args.output {
         Some(path) => fs::write(path, output)?,
         None => print!("{output}"),
+    }
+    Ok(())
+}
+
+pub fn run_audio(args: &AudioArgs) -> Result<(), Error> {
+    let exports = export_audio(&args.out)?;
+    for export in exports {
+        println!(
+            "{}: peak={:.4} rms={:.4} duration={:.2}s file={}",
+            export.name,
+            export.levels.peak,
+            export.levels.rms,
+            export.levels.duration_seconds,
+            export.path.display()
+        );
     }
     Ok(())
 }
