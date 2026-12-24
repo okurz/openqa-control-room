@@ -2148,7 +2148,7 @@ pub fn handle_action_keys(
             }
         }
         Overlay::Inspect(_) => {
-            if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {
+            if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyE]) {
                 actions.push(UiAction::CloseOverlay);
             }
             if keys.just_pressed(KeyCode::ArrowLeft) {
@@ -2179,14 +2179,14 @@ pub fn handle_action_keys(
                     .as_ref()
                     .is_some_and(|complete| complete.send_confirm);
                 if confirming {
-                    if keys.any_pressed([KeyCode::Enter, KeyCode::KeyY]) {
+                    if keys.any_just_pressed([KeyCode::Enter, KeyCode::KeyY]) {
                         actions.push(UiAction::ConfirmPost);
                     }
-                    if keys.any_pressed([KeyCode::Escape, KeyCode::KeyN]) {
+                    if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyN]) {
                         actions.push(UiAction::CancelPost);
                     }
                 } else {
-                    if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {
+                    if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyE]) {
                         actions.push(UiAction::CloseOverlay);
                     }
                     if keys.just_pressed(KeyCode::KeyC) {
@@ -2197,7 +2197,7 @@ pub fn handle_action_keys(
                     }
                 }
             } else {
-                if keys.any_pressed([KeyCode::Escape, KeyCode::KeyE]) {
+                if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyE]) {
                     actions.push(UiAction::CloseOverlay);
                 }
                 if keys.just_pressed(KeyCode::KeyS) {
@@ -2217,10 +2217,10 @@ pub fn handle_action_keys(
                 }
                 match phase {
                     Phase::Question { .. } => {
-                        if keys.any_pressed([KeyCode::Digit1, KeyCode::KeyY]) {
+                        if keys.any_just_pressed([KeyCode::Digit1, KeyCode::KeyY]) {
                             actions.push(UiAction::AnswerQuestion(true));
                         }
-                        if keys.any_pressed([KeyCode::Digit2, KeyCode::KeyN]) {
+                        if keys.any_just_pressed([KeyCode::Digit2, KeyCode::KeyN]) {
                             actions.push(UiAction::AnswerQuestion(false));
                         }
                     }
