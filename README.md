@@ -7,7 +7,8 @@ they used, then rate the `openqa-llm-investigate` verdict they saw. Players do
 not know the LLM verdict until they commit to their own cause, evidence mark,
 and severity; ratings are collected as evaluation data to improve
 `openqa-llm-investigate`. Judgments stay local by default and can optionally be
-published as a job comment for other players to review.
+published as a job comment, either manually or through opt-in automatic
+posting enabled only by an explicit flag or in-game consent.
 
 The workspace contains the engine-independent `core` crate (`ocr-core`), the
 `fetch`/`export`/`audio` command-line tool (`ocr-cli`, binary `control-room`),
@@ -121,7 +122,9 @@ Game options:
 
 - `--player NAME`: override the pseudonym.
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
-- `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
+- `--post-host HOST`: allow manual posting (`P` plus confirmation) of judgments as job comments to this host only.
+- `--auto-post HOST`: explicitly opt in to automatic posting of each newly completed judgment to this host for this run. Off by default. Existing judgments are not posted; use `control-room post` for those.
+- `--transport curl|openqa-cli|builtin`: posting transport (default: use `openqa-cli` when installed on `PATH`, otherwise the built-in signed HTTPS client). See [Send to openQA](#send-to-openqa-opt-in).
 - `--demo`: play without writing judgments or posting.
 - `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle|dossier] [--job ID] [--module NAME] [--step N]`:
   render one view for a few frames, save a PNG and exit without writing
@@ -218,23 +221,72 @@ the player. Other players' judgments for a job are shown only after you judged
 that job. Agreement means two distinct players recorded the same cause and
 evidence; it is not truth and is not a majority vote.
 
-### Send to openQA (optional, never automatic)
+The dossier header also shows `Auto-post: on/off [A]`; `A` opens the auto-post
+settings and consent screen. The same `A` key works from the completed
+judgment screen.
 
-After rating, the game shows the exact comment text from
-`render_judgment_comment`.
+### Send to openQA (opt-in)
 
-- `C` or "Copy to clipboard and open job page" puts the comment on the clipboard
-  and opens the job page in the browser (`--host HOST`, default
-  `https://openqa.opensuse.org`).
-- API posting is available only when started with `--post-host HOST`, never in
-  `--demo` or `--screenshot` mode. `P` asks for confirmation, `Y`/Enter posts and
-  `Esc` cancels. Only that host is contacted, on a background thread.
-- Credentials come from `~/.config/openqa/client.conf` and are never logged or
-  stored by the game. Without credentials (`MissingCredentials`) the game copies
-  the comment to the clipboard and opens the job page instead.
-- The returned comment id is remembered in `<judgments>.comments.json`; posting
-  again for the same player and job updates that comment instead of creating a
-  second one.
+Automatic posting is off by default. After rating, the game shows the exact
+comment text from `render_judgment_comment`. `C` or "Copy to clipboard and open
+job page" puts the comment on the clipboard and opens the job page in the
+browser (`--host HOST`, default `https://openqa.opensuse.org`).
+
+Manual posting is available only when started with `--post-host HOST`. `P`
+asks for confirmation, `Y`/Enter posts and `Esc` cancels. Only that host is
+contacted, on a background thread.
+
+Automatic posting is enabled only in one of two ways:
+
+- Start the game with `--auto-post HOST` for that run. This explicit flag
+  enables auto posting immediately for newly completed judgments.
+- Open the in-game auto-post settings (`Tab` to the dossier, then `A` or the
+  `Auto-post` chip, or `A` on a completed judgment) and press `Consent and
+enable auto-post` (`Y`/Enter). This one-time consent screen shows the target
+  host, the account/key source, the transport, what is sent, and the exact
+  example comment text before enabling. The choice persists in
+  `<judgments>.posting.json` together with the consented host and consent
+  version. `D` or `Disable auto-post` switches it off again; an unconsented or
+  mismatched settings file is ignored.
+
+Snapshots, imported judgment files and shipped data never enable automatic
+posting; retries only come from the persistent outbox
+(`<judgments>.outbox.json`) written by an opted-in session. After submit, each
+newly completed judgment is posted without another dialog on a background
+thread. The current status is shown non-blockingly as `Auto-post queued`,
+`Auto-post posted` with an undo hint, or `Auto-post failed` with retry timing.
+`Undo` means editing or deleting the comment on the openQA job page; the game
+remembers the comment id and updates that comment instead of creating a
+duplicate when you re-judge the same job. Skipped judgments and `--demo`,
+`--screenshot`, `--record` and `--benchmark` runs never post.
+
+The outbox retries offline failures with exponential backoff (15 s up to
+900 s) and sends at most one post every 3 seconds. A successful entry is
+removed only after its comment id is recorded in `<judgments>.comments.json`.
+Existing judgments recorded before opting in are not posted automatically;
+publish them explicitly with `control-room post --host HOST [--job ID]
+[--dry-run]`, where dry-run prints only the exact comment texts.
+
+Credentials are resolved from `OPENQA_API_KEY`/`OPENQA_API_SECRET` when set,
+otherwise from `[host]` `key`/`secret` in
+`$OPENQA_CONFIG/client.conf` or `~/.config/openqa/client.conf`
+(`/etc/openqa/client.conf` is used by `openqa-cli` itself). They are never
+logged or stored by the game. openQA's web UI only offers API keys to
+operators; regular users do not get a key from the UI and can ask an operator
+for an account/API key. Without credentials the game falls back to copying the
+comment to the clipboard and opening the job page.
+
+Transports:
+
+- `builtin` (default when `openqa-cli` is not installed): the built-in client
+  signs requests with X-API-Key/X-API-Microtime/X-API-Hash and sends the form
+  over HTTPS.
+- `openqa-cli` (default when installed): runs `openqa-cli api --host HOST -X
+POST jobs/ID/comments text=...` or `-X PUT jobs/ID/comments/COMMENT_ID
+text=...` with the comment as its own argv element and no shell.
+- `curl`: configures headers through `curl --config -` on stdin, so the key
+  and signature never appear in argv; the comment text is a separate
+  `--data-urlencode` argv element and no shell is invoked.
 
 ### Recording and benchmarking
 
@@ -287,6 +339,9 @@ Stored locally:
   severity, ratings of the LLM verdict, optional note, and definitions version.
 - Sidecar files next to the judgments file: `<judgments>.comments.json`
   (published comment id keyed by host, player, and job),
+  `<judgments>.posting.json` (auto-post enabled state, host, transport and
+  consent record), `<judgments>.outbox.json` (pending retry queue and last
+  post time),
   `<judgments>.progress.json` (revealed-but-unrated progress), and
   `<judgments>.audio.json` (music/effects volume and mute).
 - The pseudonym in `~/.config/ocr-game/player`.
@@ -302,13 +357,22 @@ Sent only on request:
   configured openQA host for job comments.
 - Copy/open job page: opens the job URL in your browser; copying to the
   clipboard is local.
-- Posting a comment: requires `--post-host HOST` at startup plus `P` and
-  `Y`/Enter confirmation. The rendered comment (cause, evidence, product defect,
-  severity, LLM rating, definitions version, and sanitized note) is sent to that
-  host using `~/.config/openqa/client.conf` credentials. Job snapshots, logs,
-  screenshots, and local judgment files are never uploaded. The note field is
-  included, so do not put personal data in it.
-- `--demo` and `--screenshot` never write judgments or post comments.
+- Manual posting: requires `--post-host HOST` at startup plus `P` and
+  `Y`/Enter confirmation, and only the configured host is contacted.
+- Automatic posting: off by default; enabled only by `--auto-post HOST` or
+  after the in-game consent screen (saved in `<judgments>.posting.json`), and
+  switchable off at any time. Each newly completed judgment's rendered comment
+  (cause, evidence, product defect, severity, LLM rating, definitions version,
+  and sanitized note) is sent to the consented host; the outbox retries
+  offline failures without posting successful entries twice. Job snapshots,
+  logs, screenshots, and local judgment files are never uploaded. The note
+  field is included, so do not put personal data in it.
+- `control-room post --host HOST [--job ID] [--dry-run]`: explicitly posts
+  existing judgments from the judgments file; dry-run only prints the exact
+  comment texts. Without `--dry-run` it contacts the given host using the
+  selected transport.
+- `--demo`, `--screenshot`, `--record` and `--benchmark` never write
+  judgments or post comments.
 
 ## Commands
 
@@ -319,6 +383,15 @@ cargo run -p ocr-cli -- fetch --limit 30 --data ./data
 cargo run -p ocr-cli -- fetch --limit 30 --group 1 --host https://openqa.opensuse.org
 cargo run -p ocr-cli -- fetch --refresh --data ./data
 cargo run -p ocr-cli -- fetch --refresh --job 6425326 --data ./data
+```
+
+Publish existing judgments explicitly (dry-run prints only exact comment
+texts; without it the same comment id is updated when present):
+
+```sh
+cargo run -p ocr-cli -- post --host https://openqa.opensuse.org --dry-run
+cargo run -p ocr-cli -- post --host https://openqa.opensuse.org --job 6425326
+cargo run -p ocr-cli -- post --host https://openqa.opensuse.org --transport builtin
 ```
 
 Render the synthesized music and every effect to WAV files and print their
@@ -375,6 +448,10 @@ unique screenshot/needle paths). The full ANSI-stripped log is stored once in
 - `client`: `OpenQaClient` read endpoints, API credentials from
   `~/.config/openqa/client.conf`, HMAC-SHA1 request signing, `create_comment`,
   `update_comment`, `upsert_comment`.
+- `posting`: `Poster`, `PostOptions`, `PostTransport` (`builtin`, `openqa-cli`,
+  `curl`), `PostOutbox`, `PostingSettings`, `CommentIds`, credentials/source
+  resolution, persistent retry backoff, rate limiting, and
+  `existing_judgment_posts` for explicit CLI posting.
 - `snapshot`: `fetch_snapshots`, `refresh_snapshots`, `load_snapshot`, `load_snapshots`,
   `load_snapshots_lenient`, `Snapshot`, `TimelineModule`, `strip_ansi`,
   `failure_excerpt`, `failure_excerpt_any`.
