@@ -7,8 +7,8 @@ use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view};
 use ocr_game::tasks::{TaskQueue, poll_tasks};
 use ocr_game::ui::{
-    ScreenshotState, drive_screenshot, handle_overlay_keys, rebuild_ui, scroll_panes,
-    setup_ui_assets, setup_ui_root,
+    ScreenshotState, drive_screenshot, handle_action_keys, rebuild_ui, scroll_panes,
+    setup_ui_assets, setup_ui_root, update_drag_overlay,
 };
 use ocr_game::world::{PlayerState, setup_world, update_player_and_target, update_world_effects};
 
@@ -49,10 +49,11 @@ fn main() {
             Update,
             (
                 poll_tasks,
-                handle_overlay_keys,
                 update_player_and_target,
+                handle_action_keys,
                 update_world_effects,
                 scroll_panes,
+                update_drag_overlay,
                 rebuild_ui,
                 drive_screenshot,
             )

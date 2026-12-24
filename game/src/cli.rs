@@ -8,6 +8,7 @@ pub enum ViewKind {
     Inspect,
     Question,
     Reveal,
+    Complete,
 }
 
 #[derive(Debug, Parser, Clone)]
@@ -113,6 +114,17 @@ mod tests {
         assert!(!config.persist);
         assert!(!config.interactive);
         assert_eq!(config.view, ViewKind::Reveal);
+        let complete = parse(&[
+            "control-room-game",
+            "--screenshot",
+            "/tmp/out.png",
+            "--view",
+            "complete",
+        ]);
+        assert_eq!(
+            Config::from_args(&complete, "alice".to_string()).view,
+            ViewKind::Complete
+        );
         assert_eq!(config.job, Some(6425244));
         let demo = parse(&["control-room-game", "--demo"]);
         let config = Config::from_args(&demo, "alice".to_string());

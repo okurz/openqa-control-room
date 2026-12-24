@@ -234,6 +234,39 @@ pub fn clamped_scroll(current: f32, delta: f32, content: f32, viewport: f32) -> 
     (current + delta).clamp(0.0, max)
 }
 
+pub fn drag_fraction_rect(
+    start: (f32, f32),
+    distance: (f32, f32),
+    size: (f32, f32),
+) -> (f32, f32, f32, f32) {
+    let dx = if size.0.abs() > f32::EPSILON {
+        distance.0 / size.0
+    } else {
+        0.0
+    };
+    let dy = if size.1.abs() > f32::EPSILON {
+        distance.1 / size.1
+    } else {
+        0.0
+    };
+    let x0 = (start.0 + 0.5).clamp(0.0, 1.0);
+    let x1 = (start.0 + dx + 0.5).clamp(0.0, 1.0);
+    let y0 = (start.1 + 0.5).clamp(0.0, 1.0);
+    let y1 = (start.1 + dy + 0.5).clamp(0.0, 1.0);
+    (x0.min(x1), y0.min(y1), (x1 - x0).abs(), (y1 - y0).abs())
+}
+
+pub fn push_note_char(note: &mut String, ch: char) {
+    if ch.is_control() || note.chars().count() >= 300 {
+        return;
+    }
+    note.push(ch);
+}
+
+pub fn pop_note_char(note: &mut String) {
+    note.pop();
+}
+
 pub fn rect_from_normalized(
     start: (f32, f32),
     end: (f32, f32),
@@ -457,6 +490,14 @@ pub fn toggle_gate(current: Option<GateRating>, value: GateRating) -> GateRating
         }
         Some(existing) => existing,
         None => value,
+    }
+}
+
+pub fn flip_gate(current: Option<GateRating>) -> GateRating {
+    match current {
+        Some(GateRating::Right) => GateRating::Wrong,
+        Some(GateRating::Wrong) => GateRating::Right,
+        None => GateRating::Right,
     }
 }
 
@@ -966,6 +1007,43 @@ mod tests {
     }
 
     #[test]
+    fn drag_fraction_rect_normalizes_to_unit_square() {
+        assert_eq!(
+            drag_fraction_rect((-0.5, -0.5), (50.0, 20.0), (100.0, 40.0)),
+            (0.0, 0.0, 0.5, 0.5)
+        );
+        assert_eq!(
+            drag_fraction_rect((0.5, 0.5), (-100.0, -40.0), (100.0, 40.0)),
+            (0.0, 0.0, 1.0, 1.0)
+        );
+        assert_eq!(
+            drag_fraction_rect((0.0, 0.0), (10.0, 10.0), (0.0, 0.0)),
+            (0.5, 0.5, 0.0, 0.0)
+        );
+        let (left, top, width, height) =
+            drag_fraction_rect((0.2, 0.1), (-1000.0, 1000.0), (100.0, 100.0));
+        assert!((left - 0.0).abs() < 1e-5);
+        assert!((top - 0.6).abs() < 1e-5);
+        assert!((width - 0.7).abs() < 1e-5);
+        assert!((height - 0.4).abs() < 1e-5);
+    }
+
+    #[test]
+    fn note_editing_filters_control_chars_and_caps_length() {
+        let mut note = String::new();
+        push_note_char(&mut note, 'a');
+        push_note_char(&mut note, '\n');
+        push_note_char(&mut note, 'b');
+        assert_eq!(note, "ab");
+        pop_note_char(&mut note);
+        assert_eq!(note, "a");
+        for _ in 0..350 {
+            push_note_char(&mut note, 'x');
+        }
+        assert_eq!(note.chars().count(), 300);
+    }
+
+    #[test]
     fn evidence_marks_use_selected_range_and_file() {
         assert_eq!(
             log_evidence_mark("autoinst-log.txt", 4, 2),
@@ -1089,6 +1167,9 @@ mod tests {
             toggle_gate(Some(GateRating::Right), GateRating::Wrong),
             GateRating::Right
         );
+        assert_eq!(flip_gate(None), GateRating::Right);
+        assert_eq!(flip_gate(Some(GateRating::Right)), GateRating::Wrong);
+        assert_eq!(flip_gate(Some(GateRating::Wrong)), GateRating::Right);
         assert_eq!(cycle_reason(None), ReasonRating::Grounded);
         assert_eq!(
             cycle_reason(Some(ReasonRating::Grounded)),

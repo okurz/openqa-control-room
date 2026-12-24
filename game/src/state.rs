@@ -1,11 +1,16 @@
 use bevy::prelude::*;
-use ocr_core::load_judgments;
+use ocr_core::{
+    EvidenceMark, GateRating, Judgment, JudgmentSession, LlmComment, MissingReason, Phase,
+    ReasonRating, Severity, append_judgment, load_judgments, render_judgment_comment,
+};
 
-use crate::assets::Jobs;
+use crate::assets::{JobData, Jobs};
 use crate::cli::{Config, ViewKind};
 use crate::model::{
-    CommentIds, MachineOutcome, comments_sidecar_path, cycle_index, existing_job_defects,
-    failing_screenshot_index, job_url, needle_for_screenshot, score_for_player,
+    CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
+    cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index, flip_gate, job_url,
+    log_evidence_mark, needle_for_screenshot, outcome_from_judgment, pop_note_char, push_note_char,
+    rect_from_normalized, score_for_player,
 };
 use crate::tasks::TaskQueue;
 
@@ -14,6 +19,9 @@ pub enum PaneKind {
     Logs,
     Steps,
     Facts,
+    Rating,
+    Reveal,
+    Comment,
 }
 
 #[derive(Debug, Clone)]
@@ -24,21 +32,101 @@ pub struct InspectState {
     pub log_source: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Copy)]
+pub struct DragState {
+    pub start: (f32, f32),
+    pub distance: (f32, f32),
+    pub size: (f32, f32),
+}
+
+pub struct CompleteState {
+    pub judgment: Judgment,
+    pub comment: String,
+}
+
+pub struct JudgeState {
+    pub job: usize,
+    pub session: JudgmentSession,
+    pub screenshot: usize,
+    pub show_needle: bool,
+    pub log_source: usize,
+    pub log_anchor: Option<u32>,
+    pub log_focus: Option<u32>,
+    pub pending_mark: Option<EvidenceMark>,
+    pub drag: Option<DragState>,
+    pub revealed: Option<LlmComment>,
+    pub rating: RatingDraft,
+    pub complete: Option<CompleteState>,
+    pub error: Option<String>,
+}
+
+impl JudgeState {
+    fn new(
+        job: usize,
+        session: JudgmentSession,
+        screenshot: usize,
+        show_needle: bool,
+        log_source: usize,
+    ) -> Self {
+        Self {
+            job,
+            session,
+            screenshot,
+            show_needle,
+            log_source,
+            log_anchor: None,
+            log_focus: None,
+            pending_mark: None,
+            drag: None,
+            revealed: None,
+            rating: RatingDraft::default(),
+            complete: None,
+            error: None,
+        }
+    }
+}
+
+#[allow(clippy::large_enum_variant)]
+#[derive(Default)]
 pub enum Overlay {
     #[default]
     None,
     Inspect(InspectState),
+    Judge(JudgeState),
 }
 
 #[derive(Debug, Clone)]
 pub enum UiAction {
     CloseOverlay,
     OpenInspect(usize),
+    StartJudging,
+    Skip,
     CycleScreenshot(i32),
     ToggleNeedle,
     CycleLogSource,
     OpenJobUrl,
+    AnswerQuestion(bool),
+    SelectLogLine(u32),
+    ConfirmEvidence,
+    ClearEvidence,
+    DragStart { pos: (f32, f32), size: (f32, f32) },
+    DragUpdate { distance: (f32, f32) },
+    DragEnd { size: (f32, f32) },
+    ChooseMissing(MissingReason),
+    ChooseSeverity(Severity),
+    Reveal,
+    ChooseCause(CauseChoice),
+    CycleCause,
+    ToggleBisect,
+    ToggleRestart,
+    SetBisect(GateRating),
+    SetRestart(GateRating),
+    CycleReasons,
+    SetReasons(ReasonRating),
+    ToggleNote,
+    NoteInput(String),
+    NoteBackspace,
+    SubmitRating,
 }
 
 #[derive(Resource)]
@@ -99,6 +187,28 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
     state.dirty = true;
 }
 
+fn initial_screenshot(job_data: &JobData) -> usize {
+    failing_screenshot_index(&job_data.snapshot).unwrap_or(0)
+}
+
+fn initial_needle(job_data: &JobData, screenshot: usize) -> bool {
+    needle_for_screenshot(&job_data.snapshot, screenshot).is_some()
+}
+
+fn new_session(config: &Config, job_data: &JobData) -> JudgmentSession {
+    let snapshot = &job_data.snapshot;
+    let test_name = snapshot
+        .test
+        .clone()
+        .unwrap_or_else(|| snapshot.name.clone());
+    JudgmentSession::new(
+        snapshot.job_id,
+        test_name,
+        config.player.clone(),
+        snapshot.llm_comment.clone(),
+    )
+}
+
 pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
     if !config.screenshot_mode() {
         return;
@@ -115,17 +225,64 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
-    if config.view == ViewKind::Inspect {
-        state.overlay = Overlay::Inspect(InspectState {
-            job,
-            screenshot: failing_screenshot_index(&job_data.snapshot).unwrap_or(0),
-            show_needle: needle_for_screenshot(
-                &job_data.snapshot,
-                failing_screenshot_index(&job_data.snapshot).unwrap_or(0),
-            )
-            .is_some(),
-            log_source: 0,
-        });
+    let screenshot = initial_screenshot(job_data);
+    let show_needle = initial_needle(job_data, screenshot);
+    match config.view {
+        ViewKind::Room => {}
+        ViewKind::Inspect => {
+            state.overlay = Overlay::Inspect(InspectState {
+                job,
+                screenshot,
+                show_needle,
+                log_source: 0,
+            });
+        }
+        ViewKind::Question => {
+            let session = new_session(config, job_data);
+            state.overlay =
+                Overlay::Judge(JudgeState::new(job, session, screenshot, show_needle, 0));
+        }
+        ViewKind::Reveal | ViewKind::Complete => {
+            let mut session = new_session(config, job_data);
+            let log_file = job_data
+                .log_sources
+                .first()
+                .map(|source| source.file.clone())
+                .unwrap_or_else(|| "autoinst-log.txt".to_string());
+            let _ = session.answer(true);
+            let _ = session.mark_evidence(EvidenceMark::LogLineRange {
+                file: log_file,
+                start_line: 1,
+                end_line: 2,
+            });
+            let _ = session.choose_severity(Severity::NonCritical);
+            let revealed = session.reveal().ok().cloned();
+            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0);
+            judge.revealed = revealed;
+            if config.view == ViewKind::Complete {
+                let agrees = judge.session.cause_matches_llm() == Some(true);
+                let cause = if agrees {
+                    CauseChoice::AgreeWithLlm
+                } else {
+                    CauseChoice::Keep(judge.session.blind_cause().unwrap_or(ocr_core::Cause::Test))
+                };
+                judge.rating.cause = Some(cause.rating());
+                judge.rating.bisect = Some(GateRating::Right);
+                judge.rating.restart = Some(GateRating::Wrong);
+                judge.rating.reasons = Some(ocr_core::ReasonRating::Grounded);
+                judge.rating.note = "Screenshot demo".to_string();
+                if let Some(rating) = judge.rating.to_rating()
+                    && let Ok(judgment) = judge.session.rate(rating)
+                {
+                    let comment = render_judgment_comment(&judgment);
+                    if let Some(slot) = state.outcomes.get_mut(job) {
+                        *slot = outcome_from_judgment(&judgment);
+                    }
+                    judge.complete = Some(CompleteState { judgment, comment });
+                }
+            }
+            state.overlay = Overlay::Judge(judge);
+        }
     }
 }
 
@@ -140,56 +297,17 @@ pub fn handle_action(
         return;
     }
     match action {
-        UiAction::CloseOverlay => {
-            state.overlay = Overlay::None;
-            state.status.clear();
-            state.dirty = true;
-        }
-        UiAction::OpenInspect(job) => {
-            let Some(job_data) = jobs.get(job) else {
-                return;
-            };
-            state.overlay = Overlay::Inspect(InspectState {
-                job,
-                screenshot: failing_screenshot_index(&job_data.snapshot).unwrap_or(0),
-                show_needle: needle_for_screenshot(
-                    &job_data.snapshot,
-                    failing_screenshot_index(&job_data.snapshot).unwrap_or(0),
-                )
-                .is_some(),
-                log_source: 0,
-            });
-            state.dirty = true;
-        }
-        UiAction::CycleScreenshot(delta) => {
-            if let Overlay::Inspect(inspect) = &mut state.overlay {
-                let len = jobs
-                    .get(inspect.job)
-                    .map(|job| job.screenshots.len())
-                    .unwrap_or(0);
-                inspect.screenshot = cycle_index(inspect.screenshot, delta, len);
-                state.dirty = true;
-            }
-        }
-        UiAction::ToggleNeedle => {
-            if let Overlay::Inspect(inspect) = &mut state.overlay {
-                inspect.show_needle = !inspect.show_needle;
-                state.dirty = true;
-            }
-        }
-        UiAction::CycleLogSource => {
-            if let Overlay::Inspect(inspect) = &mut state.overlay {
-                let len = jobs
-                    .get(inspect.job)
-                    .map(|job| job.log_sources.len())
-                    .unwrap_or(0);
-                inspect.log_source = cycle_index(inspect.log_source, 1, len);
-                state.dirty = true;
-            }
-        }
+        UiAction::CloseOverlay => close_overlay(state),
+        UiAction::OpenInspect(job) => open_inspect(jobs, state, job),
+        UiAction::StartJudging => start_judging(jobs, config, state),
+        UiAction::Skip => skip_judging(jobs, state),
+        UiAction::CycleScreenshot(delta) => cycle_screenshot(jobs, state, delta),
+        UiAction::ToggleNeedle => toggle_needle(state),
+        UiAction::CycleLogSource => cycle_log_source(jobs, state),
         UiAction::OpenJobUrl => {
             let job = match &state.overlay {
                 Overlay::Inspect(inspect) => Some(inspect.job),
+                Overlay::Judge(judge) => Some(judge.job),
                 Overlay::None => state.target_job,
             };
             if let Some(index) = job
@@ -198,5 +316,1007 @@ pub fn handle_action(
                 tasks.open_url(job_url(&config.host, job_data.snapshot.job_id));
             }
         }
+        UiAction::AnswerQuestion(yes) => {
+            if with_judge(state, |judge| {
+                if judge.complete.is_some() {
+                    return;
+                }
+                match judge.session.answer(yes) {
+                    Ok(()) => {
+                        judge.log_anchor = None;
+                        judge.log_focus = None;
+                        judge.pending_mark = None;
+                        judge.drag = None;
+                        judge.error = None;
+                    }
+                    Err(error) => judge.error = Some(error.to_string()),
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::SelectLogLine(index) => select_log_line(jobs, state, index),
+        UiAction::ConfirmEvidence => confirm_evidence(state),
+        UiAction::ClearEvidence => {
+            if with_judge(state, |judge| {
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.drag = None;
+                judge.error = None;
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::DragStart { pos, size } => {
+            with_judge(state, |judge| {
+                if judge.complete.is_some() || *judge.session.phase() != Phase::MarkEvidence {
+                    return;
+                }
+                judge.drag = Some(DragState {
+                    start: pos,
+                    distance: (0.0, 0.0),
+                    size,
+                });
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.error = None;
+            });
+        }
+        UiAction::DragUpdate { distance } => {
+            with_judge(state, |judge| {
+                if let Some(drag) = &mut judge.drag {
+                    drag.distance = distance;
+                }
+            });
+        }
+        UiAction::DragEnd { size } => finish_drag(jobs, state, size),
+        UiAction::ChooseMissing(reason) => {
+            if with_judge(state, |judge| {
+                match judge.session.choose_missing_reason(reason) {
+                    Ok(()) => judge.error = None,
+                    Err(error) => judge.error = Some(error.to_string()),
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ChooseSeverity(severity) => {
+            if with_judge(state, |judge| {
+                match judge.session.choose_severity(severity) {
+                    Ok(()) => judge.error = None,
+                    Err(error) => judge.error = Some(error.to_string()),
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::Reveal => {
+            if with_judge(state, |judge| match judge.session.reveal() {
+                Ok(llm) => {
+                    judge.revealed = Some(llm.clone());
+                    judge.error = None;
+                }
+                Err(error) => judge.error = Some(error.to_string()),
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ChooseCause(choice) => {
+            if with_judge(state, |judge| {
+                judge.rating.cause = Some(choice.rating());
+                judge.error = None;
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::CycleCause => {
+            if with_judge(state, |judge| {
+                let matches = judge.session.cause_matches_llm();
+                let blind = judge.session.blind_cause().unwrap_or(ocr_core::Cause::Test);
+                let choices = cause_choices(matches, blind);
+                let current = choices
+                    .iter()
+                    .position(|choice| Some(&choice.rating()) == judge.rating.cause.as_ref());
+                let next = cycle_index(
+                    current.unwrap_or(choices.len().saturating_sub(1)),
+                    1,
+                    choices.len(),
+                );
+                if let Some(choice) = choices.get(next) {
+                    judge.rating.cause = Some(choice.rating());
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ToggleBisect => {
+            if with_judge(state, |judge| {
+                judge.rating.bisect = Some(flip_gate(judge.rating.bisect));
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::SetBisect(value) => {
+            if with_judge(state, |judge| judge.rating.bisect = Some(value)) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ToggleRestart => {
+            if with_judge(state, |judge| {
+                judge.rating.restart = Some(flip_gate(judge.rating.restart));
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::SetRestart(value) => {
+            if with_judge(state, |judge| judge.rating.restart = Some(value)) {
+                state.dirty = true;
+            }
+        }
+        UiAction::CycleReasons => {
+            if with_judge(state, |judge| {
+                judge.rating.reasons = Some(cycle_reason(judge.rating.reasons));
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::SetReasons(value) => {
+            if with_judge(state, |judge| judge.rating.reasons = Some(value)) {
+                state.dirty = true;
+            }
+        }
+        UiAction::ToggleNote => {
+            if with_judge(state, |judge| {
+                if judge.complete.is_none() {
+                    judge.rating.note_editing = !judge.rating.note_editing;
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::NoteInput(text) => {
+            if with_judge(state, |judge| {
+                for ch in text.chars() {
+                    push_note_char(&mut judge.rating.note, ch);
+                }
+            }) {
+                state.dirty = true;
+            }
+        }
+        UiAction::NoteBackspace => {
+            if with_judge(state, |judge| pop_note_char(&mut judge.rating.note)) {
+                state.dirty = true;
+            }
+        }
+        UiAction::SubmitRating => submit_rating(config, state),
+    }
+}
+
+fn with_judge(state: &mut UiState, action: impl FnOnce(&mut JudgeState)) -> bool {
+    if let Overlay::Judge(judge) = &mut state.overlay {
+        action(judge);
+        true
+    } else {
+        false
+    }
+}
+
+fn judge_mut(state: &mut UiState) -> Option<&mut JudgeState> {
+    match &mut state.overlay {
+        Overlay::Judge(judge) => Some(judge),
+        _ => None,
+    }
+}
+
+fn open_inspect(jobs: &Jobs, state: &mut UiState, job: usize) {
+    let Some(job_data) = jobs.get(job) else {
+        return;
+    };
+    let screenshot = initial_screenshot(job_data);
+    state.overlay = Overlay::Inspect(InspectState {
+        job,
+        screenshot,
+        show_needle: initial_needle(job_data, screenshot),
+        log_source: 0,
+    });
+    state.status.clear();
+    state.dirty = true;
+}
+
+fn cycle_screenshot(jobs: &Jobs, state: &mut UiState, delta: i32) {
+    let changed = match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let len = jobs
+                .get(inspect.job)
+                .map(|job| job.screenshots.len())
+                .unwrap_or(0);
+            inspect.screenshot = cycle_index(inspect.screenshot, delta, len);
+            true
+        }
+        Overlay::Judge(judge) => {
+            let len = jobs
+                .get(judge.job)
+                .map(|job| job.screenshots.len())
+                .unwrap_or(0);
+            judge.screenshot = cycle_index(judge.screenshot, delta, len);
+            judge.drag = None;
+            if matches!(
+                judge.pending_mark,
+                Some(EvidenceMark::ScreenshotRegion { .. })
+            ) {
+                judge.pending_mark = None;
+            }
+            true
+        }
+        Overlay::None => false,
+    };
+    if changed {
+        state.dirty = true;
+    }
+}
+
+fn toggle_needle(state: &mut UiState) {
+    match &mut state.overlay {
+        Overlay::Inspect(inspect) => inspect.show_needle = !inspect.show_needle,
+        Overlay::Judge(judge) => judge.show_needle = !judge.show_needle,
+        Overlay::None => return,
+    }
+    state.dirty = true;
+}
+
+fn cycle_log_source(jobs: &Jobs, state: &mut UiState) {
+    match &mut state.overlay {
+        Overlay::Inspect(inspect) => {
+            let len = jobs
+                .get(inspect.job)
+                .map(|job| job.log_sources.len())
+                .unwrap_or(0);
+            inspect.log_source = cycle_index(inspect.log_source, 1, len);
+        }
+        Overlay::Judge(judge) => {
+            let len = jobs
+                .get(judge.job)
+                .map(|job| job.log_sources.len())
+                .unwrap_or(0);
+            judge.log_source = cycle_index(judge.log_source, 1, len);
+            judge.log_anchor = None;
+            judge.log_focus = None;
+            if matches!(judge.pending_mark, Some(EvidenceMark::LogLineRange { .. })) {
+                judge.pending_mark = None;
+            }
+        }
+        Overlay::None => return,
+    }
+    state.dirty = true;
+}
+
+fn close_overlay(state: &mut UiState) {
+    match &state.overlay {
+        Overlay::None => {}
+        Overlay::Inspect(_) => {
+            state.overlay = Overlay::None;
+            state.status.clear();
+            state.dirty = true;
+        }
+        Overlay::Judge(judge) => {
+            let job = judge.job;
+            let screenshot = judge.screenshot;
+            let show_needle = judge.show_needle;
+            let log_source = judge.log_source;
+            let complete = judge.complete.is_some();
+            if complete {
+                state.overlay = Overlay::None;
+                state.status.clear();
+            } else {
+                state.overlay = Overlay::Inspect(InspectState {
+                    job,
+                    screenshot,
+                    show_needle,
+                    log_source,
+                });
+                state.status = "Left judging without recording a judgment.".to_string();
+            }
+            state.dirty = true;
+        }
+    }
+}
+
+fn start_judging(jobs: &Jobs, config: &Config, state: &mut UiState) {
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        return;
+    };
+    let job = inspect.job;
+    let screenshot = inspect.screenshot;
+    let show_needle = inspect.show_needle;
+    let log_source = inspect.log_source;
+    if state.outcomes.get(job).copied() != Some(MachineOutcome::Fire) {
+        state.status = "This job is already judged by you.".to_string();
+        state.dirty = true;
+        return;
+    }
+    let Some(job_data) = jobs.get(job) else {
+        return;
+    };
+    let session = new_session(config, job_data);
+    state.overlay = Overlay::Judge(JudgeState::new(
+        job,
+        session,
+        screenshot,
+        show_needle,
+        log_source,
+    ));
+    state.status.clear();
+    state.dirty = true;
+}
+
+fn skip_judging(jobs: &Jobs, state: &mut UiState) {
+    let Overlay::Judge(judge) = &mut state.overlay else {
+        return;
+    };
+    if judge.complete.is_some() {
+        return;
+    }
+    let _ = judge.session.skip();
+    let job = judge.job;
+    let screenshot = judge.screenshot;
+    let show_needle = judge.show_needle;
+    let log_source = judge.log_source;
+    let job_id = jobs.get(job).map(|job| job.snapshot.job_id).unwrap_or(0);
+    state.overlay = Overlay::Inspect(InspectState {
+        job,
+        screenshot,
+        show_needle,
+        log_source,
+    });
+    state.status = format!("Skipped job #{job_id}: no judgment recorded, fire remains.");
+    state.dirty = true;
+}
+
+fn select_log_line(jobs: &Jobs, state: &mut UiState, index: u32) {
+    let (job, log_source) = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => (judge.job, judge.log_source),
+        _ => return,
+    };
+    let Some(job_data) = jobs.get(job) else {
+        return;
+    };
+    let file = job_data
+        .log_sources
+        .get(log_source)
+        .map(|source| source.file.clone())
+        .unwrap_or_else(|| "autoinst-log.txt".to_string());
+    let changed = with_judge(state, |judge| {
+        if *judge.session.phase() != Phase::MarkEvidence {
+            return;
+        }
+        if judge.log_anchor.is_none() {
+            judge.log_anchor = Some(index);
+            judge.log_focus = Some(index);
+        } else {
+            judge.log_focus = Some(index);
+        }
+        if let (Some(anchor), Some(focus)) = (judge.log_anchor, judge.log_focus) {
+            judge.pending_mark = Some(log_evidence_mark(&file, anchor, focus));
+            judge.error = None;
+        }
+        judge.drag = None;
+    });
+    if changed {
+        state.dirty = true;
+    }
+}
+
+fn confirm_evidence(state: &mut UiState) {
+    let mark = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => judge.pending_mark.clone(),
+        _ => None,
+    };
+    let Some(mark) = mark else {
+        if let Some(judge) = judge_mut(state) {
+            judge.error = Some("Select log lines or drag a screenshot region first.".to_string());
+            state.dirty = true;
+        }
+        return;
+    };
+    let result = {
+        let Some(judge) = judge_mut(state) else {
+            return;
+        };
+        judge.session.mark_evidence(mark)
+    };
+    if let Some(judge) = judge_mut(state) {
+        match result {
+            Ok(()) => {
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.drag = None;
+                judge.error = None;
+            }
+            Err(error) => judge.error = Some(error.to_string()),
+        }
+    }
+    state.dirty = true;
+}
+
+fn finish_drag(jobs: &Jobs, state: &mut UiState, size: (f32, f32)) {
+    let (job, screenshot, drag) = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => {
+            (judge.job, judge.screenshot, judge.drag)
+        }
+        _ => return,
+    };
+    let Some(drag) = drag else {
+        return;
+    };
+    let node_size = if drag.size.0.abs() > 1.0 && drag.size.1.abs() > 1.0 {
+        drag.size
+    } else {
+        size
+    };
+    let end = if node_size.0.abs() > f32::EPSILON && node_size.1.abs() > f32::EPSILON {
+        (
+            drag.start.0 + drag.distance.0 / node_size.0,
+            drag.start.1 + drag.distance.1 / node_size.1,
+        )
+    } else {
+        drag.start
+    };
+    let mark = jobs.get(job).and_then(|job_data| {
+        let image = job_data.screenshots.get(screenshot)?;
+        rect_from_normalized(drag.start, end, image.size).map(|(x, y, width, height)| {
+            EvidenceMark::ScreenshotRegion {
+                screenshot: image.file.clone(),
+                x,
+                y,
+                width,
+                height,
+            }
+        })
+    });
+    let result = match (&mark, judge_mut(state)) {
+        (Some(mark), Some(judge)) => Some(judge.session.mark_evidence(mark.clone())),
+        _ => None,
+    };
+    if let Some(judge) = judge_mut(state) {
+        judge.drag = None;
+        match result {
+            Some(Ok(())) => {
+                judge.pending_mark = None;
+                judge.log_anchor = None;
+                judge.log_focus = None;
+                judge.error = None;
+            }
+            Some(Err(error)) => judge.error = Some(error.to_string()),
+            None => {
+                judge.error =
+                    Some("Drag a rectangle over the screenshot to mark evidence.".to_string())
+            }
+        }
+    }
+    state.dirty = true;
+}
+
+fn submit_rating(config: &Config, state: &mut UiState) {
+    let (job, rating) = match &state.overlay {
+        Overlay::Judge(judge) if judge.complete.is_none() => (judge.job, judge.rating.to_rating()),
+        _ => return,
+    };
+    let Some(rating) = rating else {
+        if let Some(judge) = judge_mut(state) {
+            judge.error =
+                Some("Select cause, BISECT, Restart and reasons before submitting.".to_string());
+        }
+        state.dirty = true;
+        return;
+    };
+    let result: Result<Judgment, String> = {
+        let Some(judge) = judge_mut(state) else {
+            return;
+        };
+        judge
+            .session
+            .rate(rating)
+            .map_err(|error| error.to_string())
+    };
+    let judgment = match result {
+        Ok(judgment) => judgment,
+        Err(error) => {
+            if let Some(judge) = judge_mut(state) {
+                judge.error = Some(error);
+            }
+            state.dirty = true;
+            return;
+        }
+    };
+    if config.persist
+        && let Err(error) = append_judgment(&config.judgments_path, &judgment)
+    {
+        state.status = format!("Could not save judgment: {error}");
+    }
+    if let Some(slot) = state.outcomes.get_mut(job) {
+        let was_fire = *slot == MachineOutcome::Fire;
+        *slot = outcome_from_judgment(&judgment);
+        if was_fire {
+            state.cases_left = state.cases_left.saturating_sub(1);
+        }
+    }
+    state.score += judgment.score();
+    let comment = render_judgment_comment(&judgment);
+    if let Some(judge) = judge_mut(state) {
+        judge.rating.note_editing = false;
+        judge.error = None;
+        judge.complete = Some(CompleteState { judgment, comment });
+    }
+    state.dirty = true;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use clap::Parser;
+
+    use ocr_core::{
+        Cause, CauseRating, Evidence, FailingModule, LlmComment, Novelty, ProductDefect,
+        ReasonRating, Snapshot,
+    };
+
+    use crate::assets::LoadedImage;
+    use crate::cli::Args;
+
+    fn sample_llm() -> LlmComment {
+        LlmComment {
+            raw: "**LLM Investigation summary:** Test issue\nneedle mismatch".to_string(),
+            summary: "needle mismatch".to_string(),
+            classification: Some(Cause::Test),
+            product_defect: Some(ProductDefect::No),
+            evidence: Some(Evidence::Decisive),
+            severity: Some(Severity::NonCritical),
+            novelty: Some(Novelty::Recurring),
+            action: None,
+            bisect: Some(false),
+            restart: Some(false),
+        }
+    }
+
+    fn sample_jobs() -> Jobs {
+        let snapshot = Snapshot {
+            job_id: 42,
+            name: "opensuse-Tumbleweed-jeos".to_string(),
+            test: Some("jeos".to_string()),
+            result: "failed".to_string(),
+            group: Some("group".to_string()),
+            group_id: Some(1),
+            settings: BTreeMap::new(),
+            fetched_at: "now".to_string(),
+            novelty: Novelty::New,
+            llm_comment: sample_llm(),
+            failing_modules: vec![FailingModule {
+                name: "bootloader_uefi".to_string(),
+                category: None,
+                result: "fail".to_string(),
+                details: vec![],
+                autoinst_log_excerpt: Some("fail line".to_string()),
+            }],
+            screenshots: vec!["screenshots/shot.png".to_string()],
+            needle_images: vec![],
+            serial_log_excerpt: None,
+        };
+        let image = LoadedImage {
+            file: "screenshots/shot.png".to_string(),
+            handle: Handle::default(),
+            size: (100, 100),
+        };
+        Jobs {
+            items: vec![JobData {
+                snapshot,
+                screenshots: vec![image],
+                needles: vec![],
+                log_sources: vec![crate::model::LogSource {
+                    label: "autoinst-log.txt · bootloader_uefi".to_string(),
+                    file: "autoinst-log.txt".to_string(),
+                    lines: vec!["line one".to_string(), "line two".to_string()],
+                }],
+                steps: vec!["#1 [fail] boom".to_string()],
+            }],
+        }
+    }
+
+    fn demo_config() -> Config {
+        let args = Args::try_parse_from(["control-room-game", "--demo"]).expect("args");
+        let mut config = Config::from_args(&args, "alice".to_string());
+        config.data_dir = PathBuf::from("/nonexistent");
+        config.judgments_path = PathBuf::from("/nonexistent/judgments.jsonl");
+        config
+    }
+
+    fn state_with_inspect() -> UiState {
+        UiState {
+            outcomes: vec![MachineOutcome::Fire],
+            cases_left: 1,
+            overlay: Overlay::Inspect(InspectState {
+                job: 0,
+                screenshot: 0,
+                show_needle: false,
+                log_source: 0,
+            }),
+            ..UiState::default()
+        }
+    }
+
+    fn judge(state: &UiState) -> &JudgeState {
+        match &state.overlay {
+            Overlay::Judge(judge) => judge,
+            _ => panic!("expected judge overlay"),
+        }
+    }
+
+    #[test]
+    fn full_judging_flow_updates_outcome_comment_and_score() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::Judge(_)));
+        assert!(judge(&state).revealed.is_none());
+        handle_action(
+            UiAction::AnswerQuestion(true),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert_eq!(*judge(&state).session.phase(), Phase::MarkEvidence);
+        assert!(judge(&state).revealed.is_none());
+        handle_action(
+            UiAction::SelectLogLine(1),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SelectLogLine(2),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert!(matches!(
+            judge(&state).pending_mark,
+            Some(EvidenceMark::LogLineRange {
+                start_line: 1,
+                end_line: 2,
+                ..
+            })
+        ));
+        handle_action(
+            UiAction::ConfirmEvidence,
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert_eq!(*judge(&state).session.phase(), Phase::Severity);
+        handle_action(
+            UiAction::ChooseSeverity(Severity::NonCritical),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert_eq!(*judge(&state).session.phase(), Phase::BlindComplete);
+        assert!(judge(&state).revealed.is_none());
+        handle_action(UiAction::Reveal, &jobs, &config, &mut state, &tasks);
+        assert_eq!(*judge(&state).session.phase(), Phase::Rating);
+        assert!(judge(&state).revealed.is_some());
+        handle_action(
+            UiAction::ChooseCause(CauseChoice::Keep(Cause::Infrastructure)),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::ToggleBisect, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleRestart, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleReasons, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleNote, &jobs, &config, &mut state, &tasks);
+        handle_action(
+            UiAction::NoteInput("note".to_string()),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::NoteBackspace, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleNote, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::SubmitRating, &jobs, &config, &mut state, &tasks);
+        let complete = judge(&state).complete.as_ref().expect("complete");
+        assert_eq!(complete.judgment.cause, Cause::Infrastructure);
+        assert_eq!(complete.judgment.cause_rating, CauseRating::DisagreeKeep);
+        assert_eq!(complete.judgment.note.as_deref(), Some("not"));
+        assert!(complete.comment.contains("flag:verbatim"));
+        assert!(complete.comment.contains("**Control Room judgment** v1"));
+        assert_eq!(state.outcomes[0], MachineOutcome::Safe);
+        assert_eq!(state.cases_left, 0);
+        assert_eq!(state.score, 10);
+        assert!(!config.judgments_path.exists());
+    }
+
+    #[test]
+    fn unproven_path_leaves_smoke_and_never_reports_safe() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        for _ in 0..3 {
+            handle_action(
+                UiAction::AnswerQuestion(false),
+                &jobs,
+                &config,
+                &mut state,
+                &tasks,
+            );
+        }
+        assert_eq!(*judge(&state).session.phase(), Phase::MissingReason);
+        handle_action(
+            UiAction::ChooseMissing(MissingReason::Unknown),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::ChooseSeverity(Severity::Unknown),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::Reveal, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleCause, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleBisect, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::ToggleRestart, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleReasons, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::SubmitRating, &jobs, &config, &mut state, &tasks);
+        let complete = judge(&state).complete.as_ref().expect("complete");
+        assert_eq!(complete.judgment.product_defect(), ProductDefect::Unproven);
+        assert_eq!(state.outcomes[0], MachineOutcome::Smoke);
+        assert!(!state.outcomes[0].is_safe());
+        assert!(complete.comment.contains("product defect: unproven"));
+    }
+
+    #[test]
+    fn skip_records_nothing_and_keeps_fire() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::Skip, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::Inspect(_)));
+        assert_eq!(state.outcomes[0], MachineOutcome::Fire);
+        assert_eq!(state.cases_left, 1);
+        assert_eq!(state.score, 0);
+        assert!(state.status.contains("no judgment recorded"));
+    }
+
+    #[test]
+    fn drag_marks_screenshot_region_as_evidence() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        handle_action(
+            UiAction::AnswerQuestion(true),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::DragStart {
+                pos: (-0.5, -0.5),
+                size: (100.0, 100.0),
+            },
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::DragUpdate {
+                distance: (50.0, 50.0),
+            },
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert!(judge(&state).drag.is_some());
+        handle_action(
+            UiAction::DragEnd {
+                size: (100.0, 100.0),
+            },
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert_eq!(*judge(&state).session.phase(), Phase::Severity);
+        assert!(judge(&state).drag.is_none());
+        let _ = ReasonRating::Grounded;
+    }
+
+    #[test]
+    fn cycle_controls_and_close_behave() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(
+            UiAction::CycleScreenshot(1),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(UiAction::ToggleNeedle, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CycleLogSource, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::OpenInspect(9), &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::None));
+        handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+        state.overlay = Overlay::Inspect(InspectState {
+            job: 0,
+            screenshot: 0,
+            show_needle: false,
+            log_source: 0,
+        });
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+        assert!(matches!(state.overlay, Overlay::Inspect(_)));
+        let interactive = Config {
+            interactive: true,
+            persist: true,
+            screenshot: None,
+            ..config
+        };
+        state.overlay = Overlay::None;
+        handle_action(
+            UiAction::CloseOverlay,
+            &jobs,
+            &interactive,
+            &mut state,
+            &tasks,
+        );
+    }
+
+    #[test]
+    fn existing_player_judgments_restore_outcomes_and_score() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("judgments.jsonl");
+        let jobs = sample_jobs();
+        let judgment = Judgment {
+            job_id: 42,
+            test_name: "jeos".to_string(),
+            player: "alice".to_string(),
+            definitions_version: "1".to_string(),
+            blind_cause: Cause::Product,
+            cause: Cause::Product,
+            evidence: Evidence::Decisive,
+            evidence_mark: Some(EvidenceMark::LogLineRange {
+                file: "autoinst-log.txt".to_string(),
+                start_line: 1,
+                end_line: 1,
+            }),
+            missing_reason: None,
+            severity: Severity::Critical,
+            cause_rating: CauseRating::DisagreeKeep,
+            bisect: GateRating::Right,
+            restart: GateRating::Right,
+            reasons: ReasonRating::Grounded,
+            note: None,
+        };
+        ocr_core::append_judgment(&path, &judgment).expect("append");
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--judgments",
+            path.to_str().unwrap_or("judgments.jsonl"),
+            "--player",
+            "alice",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let mut state = UiState::default();
+        initialize_state(&config, &jobs, &mut state);
+        assert_eq!(state.outcomes, vec![MachineOutcome::Alarm]);
+        assert_eq!(state.cases_left, 0);
+        assert_eq!(state.score, 10);
+        let bob = Config {
+            player: "bob".to_string(),
+            ..config
+        };
+        let mut bob_state = UiState::default();
+        initialize_state(&bob, &jobs, &mut bob_state);
+        assert_eq!(bob_state.outcomes, vec![MachineOutcome::Fire]);
+        assert_eq!(bob_state.cases_left, 1);
+        assert_eq!(bob_state.score, 0);
+    }
+
+    #[test]
+    fn screenshot_view_setup_covers_all_view_kinds_without_writing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let out = dir.path().join("shot.png");
+        let path = dir.path().join("judgments.jsonl");
+        let jobs = sample_jobs();
+        for view in ["room", "inspect", "question", "reveal", "complete"] {
+            let args = Args::try_parse_from([
+                "control-room-game",
+                "--screenshot",
+                out.to_str().unwrap_or("shot.png"),
+                "--judgments",
+                path.to_str().unwrap_or("judgments.jsonl"),
+                "--view",
+                view,
+                "--job",
+                "42",
+            ])
+            .expect("args");
+            let config = Config::from_args(&args, "alice".to_string());
+            let mut state = UiState {
+                outcomes: vec![MachineOutcome::Fire],
+                cases_left: 1,
+                ..UiState::default()
+            };
+            setup_initial_view(&config, &jobs, &mut state);
+            assert!(!config.persist);
+            assert!(!config.interactive);
+            match view {
+                "room" => assert!(matches!(state.overlay, Overlay::None)),
+                "inspect" => assert!(matches!(state.overlay, Overlay::Inspect(_))),
+                "question" => {
+                    let judge = judge(&state);
+                    assert_eq!(*judge.session.phase(), Phase::Question { index: 0 });
+                    assert!(judge.revealed.is_none());
+                }
+                "reveal" => {
+                    let judge = judge(&state);
+                    assert_eq!(*judge.session.phase(), Phase::Rating);
+                    assert!(judge.revealed.is_some());
+                }
+                _ => {
+                    let judge = judge(&state);
+                    assert!(judge.complete.is_some());
+                }
+            }
+            assert!(!path.exists());
+        }
+        let args = Args::try_parse_from([
+            "control-room-game",
+            "--screenshot",
+            out.to_str().unwrap_or("shot.png"),
+            "--view",
+            "inspect",
+            "--job",
+            "999",
+        ])
+        .expect("args");
+        let config = Config::from_args(&args, "alice".to_string());
+        let mut state = UiState::default();
+        setup_initial_view(&config, &jobs, &mut state);
+        assert!(matches!(state.overlay, Overlay::Inspect(_)));
+        let empty = Jobs::default();
+        let mut empty_state = UiState::default();
+        setup_initial_view(&config, &empty, &mut empty_state);
+        assert!(matches!(empty_state.overlay, Overlay::None));
     }
 }

@@ -40,6 +40,23 @@ Options:
 - `L` cycles log excerpts (module autoinst log, serial log).
 - Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
 - `O` opens the job page in the browser; `Esc` or `E` returns to the room.
+- `J` starts judging (unjudged jobs only).
+
+### Judging a job
+
+The flow is driven by `ocr_core::JudgmentSession`; the LLM comment stays hidden until Reveal.
+
+- Question: `1`/`Y` = yes, `2`/`N` = no, `S` = skip (records no judgment).
+- Evidence: click two log lines or drag a rectangle on the screenshot, then `Enter`
+  to confirm (or `Backspace` to clear).
+- Missing reason / severity: `1`, `2`, `3` or click.
+- Blind complete: `R` reveals the LLM investigation.
+- Rating: `C` cycles cause (consistent with the LLM cause), `B` toggles BISECT,
+  `R` toggles Restart, `G` cycles reasons, `N` edits the note (Enter finishes),
+  `Enter` submits.
+- Outcome effects in the room: product defect `yes` spins a red alarm light,
+  `no` puts the fire out, `unproven` leaves smoke (never shown as safe).
+- `Esc` closes or leaves the current view without recording an unfinished judgment.
 
 ## Commands
 

@@ -442,3 +442,35 @@ fn serializes_rating_helpers_and_evidence_marks() {
     let json = serde_json::to_string(&rating).unwrap();
     assert_eq!(serde_json::from_str::<Rating>(&json).unwrap(), rating);
 }
+
+#[test]
+fn exposes_blind_phase_details_for_the_game_ui() {
+    let mut session = JudgmentSession::new(123, "test@uefi", "alice", llm());
+    assert_eq!(session.blind_cause(), None);
+    assert_eq!(session.evidence(), None);
+    assert_eq!(session.severity(), None);
+    assert_eq!(session.missing_reason(), None);
+    session.answer(true).unwrap();
+    assert_eq!(session.blind_cause(), Some(Cause::Infrastructure));
+    session
+        .mark_evidence(EvidenceMark::LogLineRange {
+            file: "autoinst-log.txt".to_string(),
+            start_line: 1,
+            end_line: 2,
+        })
+        .unwrap();
+    assert_eq!(session.evidence(), Some(Evidence::Decisive));
+    session.choose_severity(Severity::NonCritical).unwrap();
+    assert_eq!(session.severity(), Some(Severity::NonCritical));
+    let mut missing = JudgmentSession::new(123, "test@uefi", "alice", llm());
+    missing.answer(false).unwrap();
+    missing.answer(false).unwrap();
+    missing.answer(false).unwrap();
+    missing
+        .choose_missing_reason(MissingReason::FileNotUploaded)
+        .unwrap();
+    assert_eq!(
+        missing.missing_reason(),
+        Some(MissingReason::FileNotUploaded)
+    );
+}

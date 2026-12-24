@@ -275,6 +275,22 @@ impl JudgmentSession {
         }
     }
 
+    pub fn blind_cause(&self) -> Option<Cause> {
+        self.cause
+    }
+
+    pub fn evidence(&self) -> Option<Evidence> {
+        self.evidence
+    }
+
+    pub fn severity(&self) -> Option<Severity> {
+        self.severity
+    }
+
+    pub fn missing_reason(&self) -> Option<MissingReason> {
+        self.missing_reason
+    }
+
     pub fn is_skipped(&self) -> bool {
         self.phase == Phase::Skipped
     }
