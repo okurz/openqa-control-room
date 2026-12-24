@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Parser, Subcommand};
 use ocr_core::{
-    ApiCredentials, AuditedDataset, Error, FetchOptions, OpenQaClient, export_agreed_judgments,
-    export_audio, fetch_snapshots, load_judgments, refresh_snapshots,
+    ApiCredentials, AuditedDataset, Error, FetchOptions, OpenQaClient, default_data_dir,
+    export_agreed_judgments, export_audio, fetch_snapshots, load_judgments, refresh_snapshots,
+    resolve_data_dir, resolve_judgments_path,
 };
 
 #[derive(Debug, Parser)]
@@ -35,8 +36,11 @@ pub struct AudioArgs {
 pub struct FetchArgs {
     #[arg(long, default_value = "https://openqa.opensuse.org")]
     pub host: String,
-    #[arg(long, default_value = "./data")]
-    pub data: PathBuf,
+    #[arg(
+        long,
+        help = "Snapshot directory (default: ./data if present, otherwise $XDG_DATA_HOME/openqa-control-room)"
+    )]
+    pub data: Option<PathBuf>,
     #[arg(long, default_value_t = 50)]
     pub limit: usize,
     #[arg(long)]
@@ -49,8 +53,11 @@ pub struct FetchArgs {
 
 #[derive(Debug, Args)]
 pub struct ExportArgs {
-    #[arg(long, default_value = "./data/judgments.jsonl")]
-    pub judgments: PathBuf,
+    #[arg(
+        long,
+        help = "Judgments file (default: judgments.jsonl in the snapshot directory)"
+    )]
+    pub judgments: Option<PathBuf>,
     #[arg(long)]
     pub audited: Option<PathBuf>,
     #[arg(long)]
@@ -82,15 +89,16 @@ pub fn run_fetch(args: &FetchArgs) -> Result<(), Error> {
         OpenQaClient::new(&args.host)?,
         &home.join(".config/openqa/client.conf"),
     );
+    let data_dir = resolve_data_dir(args.data.as_deref());
     let summary = if args.refresh || args.job.is_some() {
-        refresh_snapshots(&client, &args.data, args.job)?
+        refresh_snapshots(&client, &data_dir, args.job)?
     } else {
         let options = FetchOptions {
             limit: args.limit,
             group_id: args.group,
             ..FetchOptions::default()
         };
-        fetch_snapshots(&client, &args.data, &options)?
+        fetch_snapshots(&client, &data_dir, &options)?
     };
     print_warnings(&summary.warnings);
     eprintln!(
@@ -107,7 +115,8 @@ fn print_warnings(warnings: &[String]) {
 }
 
 pub fn run_export(args: &ExportArgs) -> Result<(), Error> {
-    let judgments = load_judgments(&args.judgments)?;
+    let judgments_path = resolve_judgments_path(args.judgments.as_deref(), &default_data_dir());
+    let judgments = load_judgments(&judgments_path)?;
     let audited = match &args.audited {
         Some(path) => Some(AuditedDataset::from_path(path)?),
         None => None,

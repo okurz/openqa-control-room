@@ -567,8 +567,11 @@ pub fn apply_trailer_demo(config: &Config, jobs: &Jobs, state: &mut UiState) {
 }
 
 fn fetch_hint(data_dir: &Path) -> String {
+    if data_dir == ocr_core::default_data_dir() {
+        return "run `control-room fetch` first".to_string();
+    }
     format!(
-        "run `make fetch` or `control-room fetch --data {}` first",
+        "run `control-room fetch --data {}` first",
         data_dir.display()
     )
 }

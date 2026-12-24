@@ -52,10 +52,16 @@ pub fn parse_seconds(input: &str) -> Result<f32, String> {
     about = "openQA Control Room 3D judging game"
 )]
 pub struct Args {
-    #[arg(long, default_value = "./data")]
-    pub data: PathBuf,
-    #[arg(long, default_value = "./data/judgments.jsonl")]
-    pub judgments: PathBuf,
+    #[arg(
+        long,
+        help = "Snapshot directory (default: ./data if present, otherwise $XDG_DATA_HOME/openqa-control-room)"
+    )]
+    pub data: Option<PathBuf>,
+    #[arg(
+        long,
+        help = "Judgments file (default: judgments.jsonl in the snapshot directory)"
+    )]
+    pub judgments: Option<PathBuf>,
     #[arg(long)]
     pub player: Option<String>,
     #[arg(long, default_value = "https://openqa.opensuse.org")]
@@ -116,9 +122,11 @@ pub struct Config {
 impl Config {
     pub fn from_args(args: &Args, player: String) -> Self {
         let screenshot_mode = args.screenshot.is_some();
+        let data_dir = ocr_core::resolve_data_dir(args.data.as_deref());
+        let judgments_path = ocr_core::resolve_judgments_path(args.judgments.as_deref(), &data_dir);
         Self {
-            data_dir: args.data.clone(),
-            judgments_path: args.judgments.clone(),
+            data_dir,
+            judgments_path,
             host: args.host.clone(),
             post_host: args.post_host.clone(),
             view: args.view,
@@ -167,8 +175,8 @@ mod tests {
     #[test]
     fn defaults_match_plan() {
         let args = parse(&["control-room-game"]);
-        assert_eq!(args.data, PathBuf::from("./data"));
-        assert_eq!(args.judgments, PathBuf::from("./data/judgments.jsonl"));
+        assert_eq!(args.data, None);
+        assert_eq!(args.judgments, None);
         assert_eq!(args.host, "https://openqa.opensuse.org");
         assert_eq!(args.view, ViewKind::Room);
         assert_eq!(args.post_host, None);
@@ -181,6 +189,11 @@ mod tests {
         assert_eq!(args.fire, FireStyle::Escalate);
         assert_eq!(args.escalate_after, 420.0);
         let config = Config::from_args(&args, "alice".to_string());
+        assert_eq!(config.data_dir, ocr_core::default_data_dir());
+        assert_eq!(
+            config.judgments_path,
+            config.data_dir.join("judgments.jsonl")
+        );
         assert!(config.persist);
         assert!(config.interactive);
         assert!(!config.screenshot_mode());
@@ -219,6 +232,30 @@ mod tests {
         assert!(parse_seconds("abc").is_err());
         assert!(Args::try_parse_from(["control-room-game", "--fire", "bogus"]).is_err());
         assert!(Args::try_parse_from(["control-room-game", "--escalate-after", "-2"]).is_err());
+    }
+
+    #[test]
+    fn resolves_explicit_data_and_judgments_paths() {
+        let args = parse(&["control-room-game", "--data", "/tmp/snapshots"]);
+        let config = Config::from_args(&args, "alice".to_string());
+        assert_eq!(config.data_dir, PathBuf::from("/tmp/snapshots"));
+        assert_eq!(
+            config.judgments_path,
+            PathBuf::from("/tmp/snapshots/judgments.jsonl")
+        );
+        let specialized = parse(&[
+            "control-room-game",
+            "--data",
+            "/tmp/snapshots",
+            "--judgments",
+            "/tmp/elsewhere/judgments.jsonl",
+        ]);
+        let config = Config::from_args(&specialized, "alice".to_string());
+        assert_eq!(config.data_dir, PathBuf::from("/tmp/snapshots"));
+        assert_eq!(
+            config.judgments_path,
+            PathBuf::from("/tmp/elsewhere/judgments.jsonl")
+        );
     }
 
     #[test]

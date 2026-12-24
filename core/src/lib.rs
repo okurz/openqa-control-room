@@ -4,6 +4,7 @@ pub mod comment;
 pub mod error;
 pub mod export;
 pub mod judgment;
+pub mod paths;
 pub mod progression;
 pub mod snapshot;
 pub mod taxonomy;
@@ -26,6 +27,10 @@ pub use judgment::{
     CauseRating, EvidenceMark, GateRating, Judgment, JudgmentSession,
     POINTS_COMPLETED_AND_EVIDENCED, Phase, Rating, ReasonRating, SessionError, append_judgment,
     load_judgments, load_judgments_lenient, score,
+};
+pub use paths::{
+    APP_DIR_NAME, LOCAL_DATA_DIR, default_data_dir, default_data_dir_from, resolve_data_dir,
+    resolve_judgments_path,
 };
 pub use progression::{
     AGREEMENT_NOTE, Achievement, AchievementId, JobComparison, JobContext, LeaderboardRow,

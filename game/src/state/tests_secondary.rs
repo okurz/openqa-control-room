@@ -798,10 +798,17 @@ fn reports_fetch_hint_when_no_snapshots_can_be_loaded() {
     let mut state = UiState::default();
     initialize_state(&config, &jobs, &mut state);
     assert!(state.status.contains("No failed openQA jobs"));
-    assert!(state.status.contains("make fetch"));
+    assert!(
+        state
+            .status
+            .contains("control-room fetch --data /nonexistent")
+    );
     assert!(state.status.contains("/nonexistent"));
     let failure = snapshot_load_failure_status(&config.data_dir, "No such file or directory");
     assert!(failure.contains("Failed to load snapshots"));
-    assert!(failure.contains("make fetch"));
+    assert!(failure.contains("control-room fetch --data /nonexistent"));
     assert!(failure.contains("/nonexistent"));
+    let default_dir = ocr_core::default_data_dir();
+    let default_hint = snapshot_load_failure_status(&default_dir, "missing");
+    assert!(default_hint.contains("run `control-room fetch` first"));
 }
