@@ -53,6 +53,10 @@ pub struct Args {
     #[arg(long)]
     pub job: Option<u64>,
     #[arg(long)]
+    pub module: Option<String>,
+    #[arg(long)]
+    pub step: Option<usize>,
+    #[arg(long)]
     pub demo: bool,
     #[arg(long, default_value = "1280x800", value_parser = parse_window_size)]
     pub window: (u32, u32),
@@ -66,6 +70,8 @@ pub struct Config {
     pub post_host: Option<String>,
     pub view: ViewKind,
     pub job: Option<u64>,
+    pub module: Option<String>,
+    pub step: Option<usize>,
     pub screenshot: Option<PathBuf>,
     pub player: String,
     pub persist: bool,
@@ -82,6 +88,8 @@ impl Config {
             post_host: args.post_host.clone(),
             view: args.view,
             job: args.job,
+            module: args.module.clone(),
+            step: args.step,
             screenshot: args.screenshot.clone(),
             player,
             persist: !screenshot_mode && !args.demo,
@@ -112,6 +120,8 @@ mod tests {
         assert_eq!(args.host, "https://openqa.opensuse.org");
         assert_eq!(args.view, ViewKind::Room);
         assert_eq!(args.post_host, None);
+        assert_eq!(args.module, None);
+        assert_eq!(args.step, None);
         assert_eq!(args.window, (1280, 800));
         assert!(!args.demo);
         let config = Config::from_args(&args, "alice".to_string());
@@ -181,5 +191,27 @@ mod tests {
         let config = Config::from_args(&demo, "alice".to_string());
         assert!(!config.persist);
         assert!(config.interactive);
+    }
+
+    #[test]
+    fn parses_screenshot_module_and_step_selectors() {
+        let args = parse(&[
+            "control-room-game",
+            "--screenshot",
+            "/tmp/out.png",
+            "--view",
+            "needle",
+            "--job",
+            "6425326",
+            "--module",
+            "resolve_dependency_issues",
+            "--step",
+            "1",
+        ]);
+        assert_eq!(args.module.as_deref(), Some("resolve_dependency_issues"));
+        assert_eq!(args.step, Some(1));
+        let config = Config::from_args(&args, "alice".to_string());
+        assert_eq!(config.module.as_deref(), Some("resolve_dependency_issues"));
+        assert_eq!(config.step, Some(1));
     }
 }

@@ -4,6 +4,55 @@ pub(super) fn initial_screenshot(job_data: &JobData) -> usize {
     failing_screenshot_index(&job_data.snapshot).unwrap_or(0)
 }
 
+pub(super) fn configured_selection(
+    job_data: &JobData,
+    module_name: Option<&str>,
+    step_number: Option<usize>,
+    fallback: (usize, usize),
+) -> (usize, usize) {
+    let modules = timeline_modules(&job_data.snapshot);
+    if modules.is_empty() {
+        return fallback;
+    }
+    let (mut module_index, mut step_index) = fallback;
+    if let Some(name) = module_name {
+        let Some(index) = modules.iter().position(|module| module.name == name) else {
+            return fallback;
+        };
+        module_index = index;
+        if let Some((first, _)) = job_data
+            .timeline
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.module_index == index)
+        {
+            step_index = first;
+        }
+    }
+    if let Some(requested) = step_number {
+        let entries: Vec<(usize, &crate::model::TimelineStep)> = job_data
+            .timeline
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| entry.module_index == module_index)
+            .collect();
+        if let Some((index, _)) = entries
+            .iter()
+            .find(|(_, entry)| entry.detail.num == Some(requested as u64))
+            .or_else(|| {
+                if requested >= 1 {
+                    entries.get(requested - 1)
+                } else {
+                    None
+                }
+            })
+        {
+            step_index = *index;
+        }
+    }
+    (module_index, step_index)
+}
+
 pub(super) fn initial_selection(job_data: &JobData) -> (usize, usize) {
     let steps = if job_data.timeline.is_empty() {
         timeline_steps(&job_data.snapshot)
@@ -16,15 +65,60 @@ pub(super) fn initial_selection(job_data: &JobData) -> (usize, usize) {
 }
 
 pub(super) fn selected_screenshot(job_data: &JobData, step: usize) -> Option<usize> {
-    job_data
-        .timeline
-        .get(step)
-        .and_then(|entry| entry.screenshot_index)
-        .or_else(|| {
-            timeline_steps(&job_data.snapshot)
-                .get(step)
-                .and_then(|entry| entry.screenshot_index)
+    screenshot_for_step(job_data, step)
+}
+
+pub(super) fn screenshot_for_step(job_data: &JobData, step: usize) -> Option<usize> {
+    let derived = if job_data.timeline.is_empty() {
+        Some(timeline_steps(&job_data.snapshot))
+    } else {
+        None
+    };
+    let entries = derived.as_deref().unwrap_or(&job_data.timeline);
+    let entry = entries.get(step)?;
+    if let Some(screenshot) = entry.screenshot_index {
+        return Some(screenshot);
+    }
+    entries[..step]
+        .iter()
+        .rev()
+        .find(|candidate| {
+            candidate.module_index == entry.module_index && candidate.screenshot_index.is_some()
         })
+        .and_then(|candidate| candidate.screenshot_index)
+        .or_else(|| {
+            entries[..step]
+                .iter()
+                .rev()
+                .find_map(|candidate| candidate.screenshot_index)
+        })
+        .or_else(|| {
+            entries[step..]
+                .iter()
+                .find_map(|candidate| candidate.screenshot_index)
+        })
+}
+
+pub(super) fn selected_step_log_line(job_data: &JobData, step: usize) -> Option<u32> {
+    let derived = if job_data.timeline.is_empty() {
+        Some(timeline_steps(&job_data.snapshot))
+    } else {
+        None
+    };
+    let entries = derived.as_deref().unwrap_or(&job_data.timeline);
+    let entry = entries.get(step)?;
+    if let Some(number) = entry.detail.num
+        && let Some(source) = job_data.log_sources.first()
+    {
+        let marker = format!(",{},{}]", entry.module_name, number);
+        if let Some(index) = source.lines.iter().position(|line| line.contains(&marker)) {
+            return Some(source.original_line(index));
+        }
+    }
+    let modules = timeline_modules(&job_data.snapshot);
+    modules
+        .get(entry.module_index)
+        .and_then(|module| module.log_start_line)
 }
 
 pub(super) fn new_session(config: &Config, job_data: &JobData) -> JudgmentSession {

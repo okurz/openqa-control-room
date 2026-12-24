@@ -451,6 +451,7 @@ fn timeline_navigation_log_jump_and_screenshot_mark_location() {
     };
     assert_eq!(inspect.step, 1);
     assert_eq!(inspect.module, 0);
+    assert_eq!(inspect.log_jump_line, Some(3));
     handle_action(UiAction::StepBy(-1), &jobs, &config, &mut state, &tasks);
     let inspect = match &state.overlay {
         Overlay::Inspect(inspect) => inspect.clone(),
@@ -458,6 +459,7 @@ fn timeline_navigation_log_jump_and_screenshot_mark_location() {
     };
     assert_eq!(inspect.step, 0);
     assert_eq!(inspect.screenshot, 0);
+    assert_eq!(inspect.log_jump_line, Some(3));
 
     handle_action(UiAction::ModuleBy(-1), &jobs, &config, &mut state, &tasks);
     let inspect = match &state.overlay {
@@ -542,4 +544,56 @@ fn timeline_navigation_log_jump_and_screenshot_mark_location() {
         }
         other => panic!("unexpected mark {other:?}"),
     }
+}
+
+#[test]
+fn configured_selection_handles_module_step_and_fallbacks() {
+    let jobs = jobs_with_timeline();
+    let job = jobs.get(0).expect("job");
+    assert_eq!(
+        configured_selection(job, Some("passed_mod"), Some(1), (1, 2)),
+        (0, 0)
+    );
+    assert_eq!(
+        configured_selection(job, Some("passed_mod"), Some(2), (1, 2)),
+        (0, 1)
+    );
+    assert_eq!(
+        configured_selection(job, Some("passed_mod"), Some(99), (1, 2)),
+        (0, 0)
+    );
+    assert_eq!(
+        configured_selection(job, Some("missing"), Some(1), (1, 2)),
+        (1, 2)
+    );
+    assert_eq!(configured_selection(job, None, Some(5), (1, 2)), (1, 2));
+    assert_eq!(configured_selection(job, None, None, (1, 2)), (1, 2));
+}
+
+#[test]
+fn screenshot_view_uses_module_and_step_options() {
+    let jobs = jobs_with_timeline();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--screenshot",
+        "/tmp/out.png",
+        "--view",
+        "needle",
+        "--module",
+        "passed_mod",
+        "--step",
+        "2",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = UiState::default();
+    setup_initial_view(&config, &jobs, &mut state);
+    let Overlay::Inspect(inspect) = &state.overlay else {
+        panic!("expected inspect");
+    };
+    assert_eq!(inspect.module, 0);
+    assert_eq!(inspect.step, 1);
+    assert_eq!(inspect.screenshot, 0);
+    assert!(inspect.show_needle);
+    assert_eq!(inspect.log_jump_line, Some(3));
 }

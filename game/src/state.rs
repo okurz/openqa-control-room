@@ -282,9 +282,16 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
-    let (module, step) = initial_selection(job_data);
+    let fallback = initial_selection(job_data);
+    let (module, step) =
+        configured_selection(job_data, config.module.as_deref(), config.step, fallback);
     let screenshot =
         selected_screenshot(job_data, step).unwrap_or_else(|| initial_screenshot(job_data));
+    let explicit_log_jump = if config.module.is_some() || config.step.is_some() {
+        selected_step_log_line(job_data, step)
+    } else {
+        None
+    };
     let show_needle = config.view == ViewKind::Needle;
     match config.view {
         ViewKind::Room => {}
@@ -297,25 +304,20 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
                 module,
                 step,
                 log_scroll: None,
-                log_jump_line: None,
+                log_jump_line: explicit_log_jump,
             });
         }
         ViewKind::Question => {
             let session = new_session(config, job_data);
-            state.overlay = Overlay::Judge(JudgeState::new(
-                job,
-                session,
-                screenshot,
-                show_needle,
-                0,
-                module,
-                step,
-            ));
+            let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0, module, step);
+            judge.log_jump_line = explicit_log_jump;
+            state.overlay = Overlay::Judge(judge);
         }
         ViewKind::Marked => {
             let mut session = new_session(config, job_data);
             let _ = session.answer(true);
             let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0, module, step);
+            judge.log_jump_line = explicit_log_jump;
             judge.drag = Some(DragState {
                 start: (-0.35, -0.25),
                 distance: (60.0, 40.0),

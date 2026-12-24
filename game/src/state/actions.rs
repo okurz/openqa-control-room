@@ -361,14 +361,15 @@ fn step_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
                 return;
             }
             let next = cycle_index(inspect.step.min(len - 1), delta, len);
-            inspect.step = next;
-            if let Some(entry) = job_data.timeline.get(next) {
-                inspect.module = entry.module_index;
-                if let Some(shot) = entry.screenshot_index {
-                    inspect.screenshot = shot;
-                }
-            }
-            true
+            apply_step_index(
+                job_data,
+                next,
+                &mut inspect.module,
+                &mut inspect.step,
+                &mut inspect.screenshot,
+                &mut inspect.log_scroll,
+                &mut inspect.log_jump_line,
+            )
         }
         Overlay::Judge(judge) => {
             let Some(job_data) = jobs.get(judge.job) else {
@@ -378,21 +379,29 @@ fn step_by(jobs: &Jobs, state: &mut UiState, delta: i32) {
             if len == 0 {
                 return;
             }
+            let old_shot = judge.screenshot;
             let next = cycle_index(judge.step.min(len - 1), delta, len);
-            judge.step = next;
-            if let Some(entry) = job_data.timeline.get(next) {
-                judge.module = entry.module_index;
-                if let Some(shot) = entry.screenshot_index {
-                    if judge.screenshot != shot {
-                        judge.pending_mark = None;
-                        judge.drag = None;
-                        judge.log_anchor = None;
-                        judge.log_focus = None;
-                    }
-                    judge.screenshot = shot;
+            let changed = apply_step_index(
+                job_data,
+                next,
+                &mut judge.module,
+                &mut judge.step,
+                &mut judge.screenshot,
+                &mut judge.log_scroll,
+                &mut judge.log_jump_line,
+            );
+            if changed {
+                judge.drag = None;
+                if old_shot != judge.screenshot
+                    && matches!(
+                        judge.pending_mark,
+                        Some(EvidenceMark::ScreenshotRegion { .. })
+                    )
+                {
+                    judge.pending_mark = None;
                 }
             }
-            true
+            changed
         }
         Overlay::None => false,
     };
@@ -593,18 +602,18 @@ fn apply_module_index(
         return false;
     }
     *module = index;
-    if let Some((step_index, entry)) = job_data
+    if let Some((step_index, _)) = job_data
         .timeline
         .iter()
         .enumerate()
         .find(|(_, entry)| entry.module_index == index)
     {
         *step = step_index;
-        if let Some(shot) = entry.screenshot_index {
-            *screenshot = shot;
-        }
     }
-    *log_jump_line = modules[index].log_start_line;
+    if let Some(shot) = screenshot_for_step(job_data, *step) {
+        *screenshot = shot;
+    }
+    *log_jump_line = selected_step_log_line(job_data, *step).or(modules[index].log_start_line);
     *log_scroll = None;
     true
 }
@@ -627,14 +636,11 @@ fn apply_step_index(
     *step = index;
     if let Some(entry) = job_data.timeline.get(index) {
         *module = entry.module_index;
-        if let Some(shot) = entry.screenshot_index {
+        if let Some(shot) = screenshot_for_step(job_data, index) {
             *screenshot = shot;
         }
-        let modules = timeline_modules(&job_data.snapshot);
-        if let Some(target) = modules.get(entry.module_index) {
-            *log_jump_line = target.log_start_line;
-            *log_scroll = None;
-        }
+        *log_jump_line = selected_step_log_line(job_data, index);
+        *log_scroll = None;
     }
     true
 }
