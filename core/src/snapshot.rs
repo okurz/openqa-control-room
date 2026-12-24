@@ -93,6 +93,8 @@ pub struct StepDetail {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NeedleArea {
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
     #[serde(default)]
     pub x: Option<f64>,
     #[serde(default)]

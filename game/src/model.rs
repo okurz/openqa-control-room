@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use ocr_core::{
-    Cause, CauseRating, EvidenceMark, GateRating, Judgment, LlmComment, MissingReason,
+    Cause, CauseRating, EvidenceMark, GateRating, Judgment, LlmComment, MissingReason, NeedleArea,
     ProductDefect, ReasonRating, Severity, Snapshot,
 };
 use serde::{Deserialize, Serialize};
@@ -828,6 +828,98 @@ pub fn failing_screenshot_index(snapshot: &Snapshot) -> Option<usize> {
         }
     }
     Some(snapshot.screenshots.len() - 1)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EvidenceSizing {
+    pub panel_height: f32,
+    pub image_max_width: f32,
+    pub image_max_height: f32,
+}
+
+pub fn evidence_sizing(window_width: f32, window_height: f32) -> EvidenceSizing {
+    let body_width = (window_width - 24.0 - 10.0).max(240.0);
+    let body_height = (window_height - 24.0 - 40.0 - 8.0).max(240.0);
+    let left_width = body_width * 0.52;
+    let panel_inner_width = (left_width - 18.0).max(100.0);
+    let panel_height = (body_height * 0.62).max(180.0);
+    EvidenceSizing {
+        panel_height,
+        image_max_width: (panel_inner_width - 4.0).max(80.0),
+        image_max_height: (panel_height - 78.0).max(80.0),
+    }
+}
+
+pub fn areas_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Vec<NeedleArea> {
+    let Some(shot) = snapshot.screenshots.get(shot_index) else {
+        return Vec::new();
+    };
+    for module in &snapshot.failing_modules {
+        for detail in &module.details {
+            if detail.screenshot_file.as_deref() == Some(shot.as_str()) {
+                return detail.area.clone();
+            }
+        }
+    }
+    Vec::new()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NeedleAreaKind {
+    Match,
+    Exclude,
+}
+
+pub fn needle_area_kind(area: &NeedleArea) -> NeedleAreaKind {
+    if let Some(kind) = area.kind.as_deref() {
+        if kind.trim().eq_ignore_ascii_case("exclude") {
+            return NeedleAreaKind::Exclude;
+        }
+        if kind.trim().eq_ignore_ascii_case("match") {
+            return NeedleAreaKind::Match;
+        }
+    }
+    if area
+        .result
+        .as_deref()
+        .is_some_and(|result| result.trim().eq_ignore_ascii_case("fail"))
+    {
+        NeedleAreaKind::Exclude
+    } else {
+        NeedleAreaKind::Match
+    }
+}
+
+pub fn needle_area_rect(
+    area: &NeedleArea,
+    image_pixels: (u32, u32),
+) -> Option<(f32, f32, f32, f32)> {
+    if image_pixels.0 == 0 || image_pixels.1 == 0 {
+        return None;
+    }
+    let x = area.x?;
+    let y = area.y?;
+    let w = area.w?;
+    let h = area.h?;
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return None;
+    }
+    let width = image_pixels.0 as f64;
+    let height = image_pixels.1 as f64;
+    let left = (x / width).clamp(0.0, 1.0);
+    let top = (y / height).clamp(0.0, 1.0);
+    let right = ((x + w) / width).clamp(0.0, 1.0);
+    let bottom = ((y + h) / height).clamp(0.0, 1.0);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some((
+        left as f32,
+        top as f32,
+        (right - left) as f32,
+        (bottom - top) as f32,
+    ))
 }
 
 pub fn needle_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Option<usize> {
@@ -1715,5 +1807,113 @@ mod tests {
                 .iter()
                 .any(|entry| entry.contains("early ok output"))
         );
+    }
+
+    #[test]
+    fn evidence_sizing_scales_with_window() {
+        let small = evidence_sizing(1280.0, 800.0);
+        let large = evidence_sizing(1920.0, 1080.0);
+        assert!(large.panel_height > small.panel_height * 1.3);
+        assert!(large.image_max_width > small.image_max_width * 1.3);
+        assert!(large.image_max_height > small.image_max_height * 1.3);
+        let tiny = evidence_sizing(100.0, 100.0);
+        assert!(tiny.panel_height >= 180.0);
+        assert!(tiny.image_max_width >= 80.0);
+        assert!(tiny.image_max_height >= 80.0);
+    }
+
+    #[test]
+    fn needle_area_kind_and_rect_follow_snapshot_data() {
+        let match_area = NeedleArea {
+            kind: None,
+            x: Some(100.0),
+            y: Some(200.0),
+            w: Some(200.0),
+            h: Some(100.0),
+            similarity: Some(98.0),
+            result: Some("ok".to_string()),
+        };
+        assert_eq!(needle_area_kind(&match_area), NeedleAreaKind::Match);
+        assert_eq!(
+            needle_area_rect(&match_area, (1000, 500)),
+            Some((0.1, 0.4, 0.2, 0.2))
+        );
+        let failed = NeedleArea {
+            kind: None,
+            result: Some("fail".to_string()),
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_kind(&failed), NeedleAreaKind::Exclude);
+        let exclude = NeedleArea {
+            kind: Some("exclude".to_string()),
+            result: Some("ok".to_string()),
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_kind(&exclude), NeedleAreaKind::Exclude);
+        let explicit_match = NeedleArea {
+            kind: Some("match".to_string()),
+            result: None,
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_kind(&explicit_match), NeedleAreaKind::Match);
+        let unknown_kind = NeedleArea {
+            kind: Some("ocr".to_string()),
+            result: Some("ok".to_string()),
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_kind(&unknown_kind), NeedleAreaKind::Match);
+        let clipped = NeedleArea {
+            x: Some(900.0),
+            y: Some(450.0),
+            w: Some(500.0),
+            h: Some(200.0),
+            ..match_area.clone()
+        };
+        assert_eq!(
+            needle_area_rect(&clipped, (1000, 500)),
+            Some((0.9, 0.9, 0.1, 0.1))
+        );
+        let outside = NeedleArea {
+            x: Some(2000.0),
+            y: Some(0.0),
+            w: Some(10.0),
+            h: Some(10.0),
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_rect(&outside, (1000, 500)), None);
+        let zero = NeedleArea {
+            w: Some(0.0),
+            ..match_area.clone()
+        };
+        assert_eq!(needle_area_rect(&zero, (1000, 500)), None);
+        let missing = NeedleArea {
+            x: None,
+            ..match_area
+        };
+        assert_eq!(needle_area_rect(&missing, (1000, 500)), None);
+        assert_eq!(needle_area_rect(&missing, (0, 0)), None);
+    }
+
+    #[test]
+    fn areas_for_screenshot_returns_step_areas() {
+        let mut snapshot = sample_snapshot();
+        if let Some(detail) = snapshot
+            .failing_modules
+            .first_mut()
+            .and_then(|module| module.details.first_mut())
+        {
+            detail.area = vec![NeedleArea {
+                kind: None,
+                x: Some(10.0),
+                y: Some(20.0),
+                w: Some(30.0),
+                h: Some(40.0),
+                similarity: Some(100.0),
+                result: Some("ok".to_string()),
+            }];
+        }
+        assert_eq!(areas_for_screenshot(&snapshot, 1).len(), 1);
+        assert!(areas_for_screenshot(&snapshot, 0).is_empty());
+        assert!(areas_for_screenshot(&snapshot, 99).is_empty());
     }
 }

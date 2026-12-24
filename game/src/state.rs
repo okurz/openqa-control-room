@@ -9,8 +9,8 @@ use crate::cli::{Config, ViewKind};
 use crate::model::{
     CauseChoice, CommentIds, MachineOutcome, RatingDraft, cause_choices, comments_sidecar_path,
     cycle_index, cycle_reason, existing_job_defects, failing_screenshot_index, flip_gate, job_url,
-    letterbox_rect_f32, log_evidence_mark, needle_for_screenshot, outcome_from_judgment,
-    pop_note_char, post_host_configured, push_note_char, score_for_player,
+    letterbox_rect_f32, log_evidence_mark, outcome_from_judgment, pop_note_char,
+    post_host_configured, push_note_char, score_for_player,
 };
 use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
@@ -207,10 +207,6 @@ fn initial_screenshot(job_data: &JobData) -> usize {
     failing_screenshot_index(&job_data.snapshot).unwrap_or(0)
 }
 
-fn initial_needle(job_data: &JobData, screenshot: usize) -> bool {
-    needle_for_screenshot(&job_data.snapshot, screenshot).is_some()
-}
-
 fn new_session(config: &Config, job_data: &JobData) -> JudgmentSession {
     let snapshot = &job_data.snapshot;
     let test_name = snapshot
@@ -242,10 +238,10 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
         return;
     };
     let screenshot = initial_screenshot(job_data);
-    let show_needle = initial_needle(job_data, screenshot);
+    let show_needle = config.view == ViewKind::Needle;
     match config.view {
         ViewKind::Room => {}
-        ViewKind::Inspect => {
+        ViewKind::Inspect | ViewKind::Needle => {
             state.overlay = Overlay::Inspect(InspectState {
                 job,
                 screenshot,
@@ -684,7 +680,7 @@ fn open_inspect(jobs: &Jobs, state: &mut UiState, job: usize) {
     state.overlay = Overlay::Inspect(InspectState {
         job,
         screenshot,
-        show_needle: initial_needle(job_data, screenshot),
+        show_needle: false,
         log_source: 0,
     });
     state.status.clear();
@@ -1429,7 +1425,7 @@ mod tests {
         let path = dir.path().join("judgments.jsonl");
         let jobs = sample_jobs();
         for view in [
-            "room", "inspect", "question", "reveal", "complete", "marked",
+            "room", "inspect", "question", "reveal", "complete", "marked", "needle",
         ] {
             let args = Args::try_parse_from([
                 "control-room-game",
@@ -1455,6 +1451,10 @@ mod tests {
             match view {
                 "room" => assert!(matches!(state.overlay, Overlay::None)),
                 "inspect" => assert!(matches!(state.overlay, Overlay::Inspect(_))),
+                "needle" => match &state.overlay {
+                    Overlay::Inspect(inspect) => assert!(inspect.show_needle),
+                    _ => panic!("expected inspect overlay"),
+                },
                 "marked" => {
                     let judge = judge(&state);
                     assert_eq!(*judge.session.phase(), Phase::MarkEvidence);

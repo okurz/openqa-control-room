@@ -10,6 +10,24 @@ pub enum ViewKind {
     Reveal,
     Complete,
     Marked,
+    Needle,
+}
+
+pub fn parse_window_size(input: &str) -> Result<(u32, u32), String> {
+    let normalized = input.trim().to_ascii_lowercase();
+    let (width, height) = normalized
+        .split_once('x')
+        .ok_or_else(|| format!("window size must look like WIDTHxHEIGHT, got {input:?}"))?;
+    let width: u32 = width
+        .parse()
+        .map_err(|_| format!("invalid window width in {input:?}"))?;
+    let height: u32 = height
+        .parse()
+        .map_err(|_| format!("invalid window height in {input:?}"))?;
+    if width < 320 || height < 240 {
+        return Err(format!("window size {width}x{height} is too small"));
+    }
+    Ok((width, height))
 }
 
 #[derive(Debug, Parser, Clone)]
@@ -36,6 +54,8 @@ pub struct Args {
     pub job: Option<u64>,
     #[arg(long)]
     pub demo: bool,
+    #[arg(long, default_value = "1280x800", value_parser = parse_window_size)]
+    pub window: (u32, u32),
 }
 
 #[derive(Debug, Clone, Resource)]
@@ -92,6 +112,7 @@ mod tests {
         assert_eq!(args.host, "https://openqa.opensuse.org");
         assert_eq!(args.view, ViewKind::Room);
         assert_eq!(args.post_host, None);
+        assert_eq!(args.window, (1280, 800));
         assert!(!args.demo);
         let config = Config::from_args(&args, "alice".to_string());
         assert!(config.persist);
@@ -138,6 +159,24 @@ mod tests {
             ViewKind::Marked
         );
         assert_eq!(config.job, Some(6425244));
+        let sized = parse(&["control-room-game", "--window", "1920X1080"]);
+        assert_eq!(sized.window, (1920, 1080));
+        assert!(parse_window_size("800x600").is_ok());
+        assert!(parse_window_size("800").is_err());
+        assert!(parse_window_size("ax600").is_err());
+        assert!(parse_window_size("800xb").is_err());
+        assert!(parse_window_size("100x100").is_err());
+        let needle = parse(&[
+            "control-room-game",
+            "--screenshot",
+            "/tmp/out.png",
+            "--view",
+            "needle",
+        ]);
+        assert_eq!(
+            Config::from_args(&needle, "alice".to_string()).view,
+            ViewKind::Needle
+        );
         let demo = parse(&["control-room-game", "--demo"]);
         let config = Config::from_args(&demo, "alice".to_string());
         assert!(!config.persist);

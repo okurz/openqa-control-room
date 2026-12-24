@@ -6,14 +6,16 @@ use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::LineBreak;
+use bevy::window::PrimaryWindow;
 use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating};
 
 use crate::assets::{JobData, Jobs};
 use crate::cli::Config;
 use crate::model::{
-    MachineOutcome, cause_choices, drag_fraction_rect, fact_rows, find_failure_line, fit_size,
-    log_scroll_offset, missing_reason_choices, needle_for_screenshot, prompt_for_outcome,
-    reveal_text, severity_choices, wrap_text,
+    EvidenceSizing, MachineOutcome, NeedleAreaKind, areas_for_screenshot, cause_choices,
+    drag_fraction_rect, evidence_sizing, fact_rows, find_failure_line, fit_size, log_scroll_offset,
+    missing_reason_choices, needle_area_kind, needle_area_rect, needle_for_screenshot,
+    prompt_for_outcome, reveal_text, severity_choices, wrap_text,
 };
 use crate::state::{InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, handle_action};
 use crate::tasks::{TaskQueue, ensure_post_available};
@@ -148,6 +150,7 @@ pub fn spawn_button(
 pub fn rebuild_ui(
     mut commands: Commands,
     root_query: Query<Entity, With<UiRoot>>,
+    window: Query<&Window, With<PrimaryWindow>>,
     assets: Res<UiAssets>,
     jobs: Res<Jobs>,
     config: Res<Config>,
@@ -165,6 +168,11 @@ pub fn rebuild_ui(
     let score = state.score;
     let cases_left = state.cases_left;
     let target = state.target_job;
+    let (window_width, window_height) = window
+        .single()
+        .map(|window| (window.width(), window.height()))
+        .unwrap_or((1280.0, 800.0));
+    let sizing = evidence_sizing(window_width, window_height);
     let overlay = std::mem::take(&mut state.overlay);
     commands
         .entity(root)
@@ -176,12 +184,12 @@ pub fn rebuild_ui(
                         .get(inspect.job)
                         .copied()
                         .unwrap_or(MachineOutcome::Fire);
-                    build_inspect(parent, &assets, job, inspect, &status, outcome);
+                    build_inspect(parent, &assets, job, inspect, &status, outcome, sizing);
                 }
             }
             Overlay::Judge(judge) => {
                 if let Some(job) = jobs.get(judge.job) {
-                    build_judge(parent, &assets, job, judge, &status, &config);
+                    build_judge(parent, &assets, job, judge, &status, &config, sizing);
                 }
             }
             Overlay::None => {
@@ -356,6 +364,7 @@ fn build_inspect(
     inspect: &InspectState,
     status: &str,
     outcome: MachineOutcome,
+    sizing: EvidenceSizing,
 ) {
     let snapshot = &job.snapshot;
     let test_name = snapshot.test.as_deref().unwrap_or(&snapshot.name);
@@ -453,6 +462,7 @@ fn build_inspect(
                     inspect.screenshot,
                     inspect.show_needle,
                     false,
+                    sizing,
                 );
                 body.spawn((
                     Node {
@@ -500,6 +510,7 @@ fn build_evidence_left(
     screenshot_index: usize,
     show_needle: bool,
     drag_enabled: bool,
+    sizing: EvidenceSizing,
 ) {
     parent
         .spawn((
@@ -521,6 +532,7 @@ fn build_evidence_left(
                 screenshot_index,
                 show_needle,
                 drag_enabled,
+                sizing,
             );
             left.spawn((
                 Node {
@@ -535,9 +547,6 @@ fn build_evidence_left(
                 Pickable::IGNORE,
             ))
             .with_children(|lower| {
-                if show_needle {
-                    build_needle_panel(lower, assets, job, screenshot_index);
-                }
                 build_facts_panel(lower, assets, job);
             });
         });
@@ -550,12 +559,18 @@ fn build_screenshot_panel(
     screenshot_index: usize,
     show_needle: bool,
     drag_enabled: bool,
+    sizing: EvidenceSizing,
 ) {
     let total = job.screenshots.len();
     let current = screenshot_index.min(total.saturating_sub(1));
+    let needle_index = show_needle
+        .then(|| needle_for_screenshot(&job.snapshot, current))
+        .flatten();
+    let shown_needle =
+        needle_index.and_then(|index| job.needles.get(index).map(|image| (index, image)));
     parent
         .spawn((
-            panel_node(Val::Px(450.0), 0.0, FlexDirection::Column),
+            panel_node(Val::Px(sizing.panel_height), 0.0, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -575,8 +590,71 @@ fn build_screenshot_panel(
                     Pickable::IGNORE,
                 ))
                 .with_children(|area| {
-                    if let Some(image) = job.screenshots.get(current) {
-                        let (width, height) = fit_size(image.size, 620.0, 350.0);
+                    if show_needle {
+                        if let Some((index, image)) = shown_needle {
+                            let (width, height) = fit_size(
+                                image.size,
+                                sizing.image_max_width,
+                                sizing.image_max_height,
+                            );
+                            area.spawn((
+                                Node {
+                                    width: px(width),
+                                    height: px(height),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|frame| {
+                                frame.spawn((
+                                    ImageNode::new(image.handle.clone()),
+                                    Node {
+                                        width: percent(100),
+                                        height: percent(100),
+                                        ..default()
+                                    },
+                                    Pickable::IGNORE,
+                                ));
+                                for needle_area in areas_for_screenshot(&job.snapshot, current) {
+                                    let Some((left, top, width, height)) =
+                                        needle_area_rect(&needle_area, image.size)
+                                    else {
+                                        continue;
+                                    };
+                                    let (fill, border) = match needle_area_kind(&needle_area) {
+                                        NeedleAreaKind::Match => (
+                                            Color::srgba(0.2, 1.0, 0.4, 0.18),
+                                            Color::srgb(0.3, 1.0, 0.55),
+                                        ),
+                                        NeedleAreaKind::Exclude => (
+                                            Color::srgba(1.0, 0.2, 0.15, 0.2),
+                                            Color::srgb(1.0, 0.45, 0.35),
+                                        ),
+                                    };
+                                    frame.spawn((
+                                        Node {
+                                            position_type: PositionType::Absolute,
+                                            left: percent(left * 100.0),
+                                            top: percent(top * 100.0),
+                                            width: percent(width * 100.0),
+                                            height: percent(height * 100.0),
+                                            border: px(2).all(),
+                                            ..default()
+                                        },
+                                        BackgroundColor(fill),
+                                        BorderColor::all(border),
+                                        Pickable::IGNORE,
+                                    ));
+                                }
+                            });
+                            let _ = index;
+                        } else {
+                            spawn_label(area, assets, "No needle image", 18.0, TEXT_DIM);
+                        }
+                    } else if let Some(image) = job.screenshots.get(current) {
+                        let (width, height) =
+                            fit_size(image.size, sizing.image_max_width, sizing.image_max_height);
                         if drag_enabled {
                             area.spawn((
                                 Node {
@@ -754,92 +832,29 @@ fn build_screenshot_panel(
                                 show_needle,
                             );
                         });
-                    let file = job
-                        .screenshots
-                        .get(current)
-                        .map(|image| {
-                            image
-                                .file
-                                .rsplit('/')
-                                .next()
-                                .unwrap_or(&image.file)
-                                .to_string()
-                        })
-                        .unwrap_or_else(|| "no screenshot".to_string());
-                    spawn_label(controls, assets, file, 12.0, TEXT_DIM);
-                });
-        });
-}
-
-fn build_needle_panel(
-    parent: &mut ChildSpawnerCommands,
-    assets: &UiAssets,
-    job: &JobData,
-    screenshot_index: usize,
-) {
-    let needle_index = needle_for_screenshot(&job.snapshot, screenshot_index);
-    parent
-        .spawn((
-            Node {
-                width: percent(36),
-                height: percent(100),
-                flex_shrink: 0.0,
-                flex_direction: FlexDirection::Column,
-                padding: px(8).all(),
-                border: px(1).all(),
-                border_radius: BorderRadius::all(px(5)),
-                row_gap: px(4),
-                overflow: Overflow::clip(),
-                ..default()
-            },
-            BackgroundColor(PANEL_BG),
-            BorderColor::all(PANEL_BORDER),
-        ))
-        .with_children(|panel| {
-            spawn_label(panel, assets, "NEEDLE", 14.0, TEXT_ACCENT);
-            if let Some(index) = needle_index {
-                let file = job
-                    .snapshot
-                    .needle_images
-                    .get(index)
-                    .cloned()
-                    .unwrap_or_default();
-                spawn_label(
-                    panel,
-                    assets,
-                    wrap_text(&file, 24).join("\n"),
-                    11.5,
-                    TEXT_DIM,
-                );
-                panel
-                    .spawn(Node {
-                        width: percent(100),
-                        height: px(0),
-                        flex_grow: 1.0,
-                        min_height: px(0),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        overflow: Overflow::clip(),
-                        ..default()
-                    })
-                    .with_children(|area| {
-                        if let Some(image) = job.needles.get(index) {
-                            let (width, height) = fit_size(image.size, 210.0, 160.0);
-                            area.spawn((
-                                ImageNode::new(image.handle.clone()),
-                                Node {
-                                    width: px(width),
-                                    height: px(height),
-                                    flex_shrink: 0.0,
-                                    ..default()
-                                },
-                                Pickable::IGNORE,
-                            ));
+                    let caption = if show_needle {
+                        match shown_needle {
+                            Some((_, image)) => {
+                                let file = image.file.rsplit('/').next().unwrap_or(&image.file);
+                                format!("Needle: {file}   green=match · red=exclude")
+                            }
+                            None => "No needle image".to_string(),
                         }
-                    });
-            } else {
-                spawn_label(panel, assets, "No needle image", 13.0, TEXT_DIM);
-            }
+                    } else {
+                        job.screenshots
+                            .get(current)
+                            .map(|image| {
+                                image
+                                    .file
+                                    .rsplit('/')
+                                    .next()
+                                    .unwrap_or(&image.file)
+                                    .to_string()
+                            })
+                            .unwrap_or_else(|| "no screenshot".to_string())
+                    };
+                    spawn_label(controls, assets, caption, 12.0, TEXT_DIM);
+                });
         });
 }
 
@@ -1155,6 +1170,7 @@ fn build_judge(
     judge: &JudgeState,
     status: &str,
     config: &Config,
+    sizing: EvidenceSizing,
 ) {
     let snapshot = &job.snapshot;
     let test_name = snapshot.test.as_deref().unwrap_or(&snapshot.name);
@@ -1249,6 +1265,7 @@ fn build_judge(
                     judge.screenshot,
                     judge.show_needle,
                     drag_enabled,
+                    sizing,
                 );
 
                 body.spawn((
@@ -2407,5 +2424,23 @@ pub fn drive_screenshot(
     if shot.frame > 1800 {
         eprintln!("screenshot timed out");
         exit.write(AppExit::Success);
+    }
+}
+
+pub fn mark_window_resize_dirty(
+    window: Query<&Window, With<PrimaryWindow>>,
+    mut last: Local<(u32, u32)>,
+    mut state: ResMut<UiState>,
+) {
+    let Some(window) = window.iter().next() else {
+        return;
+    };
+    let size = (
+        window.width().round().max(1.0) as u32,
+        window.height().round().max(1.0) as u32,
+    );
+    if *last != size {
+        *last = size;
+        state.dirty = true;
     }
 }

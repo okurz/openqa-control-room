@@ -25,9 +25,10 @@ Options:
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
 - `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
 - `--demo`: play without writing judgments or posting.
-- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked] [--job ID]`:
+- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle] [--job ID]`:
   render one view for a few frames, save a PNG and exit without writing judgments
-  or posting.
+  or posting. `needle` shows the large needle view with its areas.
+- `--window WIDTHxHEIGHT`: window size, default `1280x800`.
 
 ### Controls (room)
 
@@ -37,7 +38,11 @@ Options:
 
 ### Controls (inspect view)
 
-- `←` / `→` or buttons cycle screenshots; `N` toggles the needle image.
+- `←` / `→` or buttons cycle screenshots; `N` switches the large evidence area
+  between the screenshot and the needle image (same size, match/exclude area
+  overlays on the needle). Both scale with the window.
+- The small needle panel is replaced by the large flip view; job facts use the
+  full lower row.
 - `L` cycles log excerpts (module autoinst log, serial log).
 - Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
   Logs open at the first failure marker (highlighted neutral); steps start at the first failed step.
