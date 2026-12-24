@@ -1,0 +1,29 @@
+<services>
+  <service name="obs_scm">
+    <param name="scm">git</param>
+    <param name="url">https://github.com/okurz/openqa-control-room.git</param>
+    <param name="revision">main</param>
+    <param name="filename">openqa-control-room</param>
+    <param name="versionformat">0.1.0+git%cd.%h</param>
+    <param name="extract">packaging/obs/openqa-control-room.spec</param>
+    <param name="extract">packaging/obs/openqa-control-room.desktop</param>
+    <param name="changesgenerate">enable</param>
+    <param name="changesauthor">okurz@suse.com</param>
+  </service>
+  <service name="download_url">
+    <param name="url">https://github.com/okurz/openqa-control-room/archive/refs/heads/main.tar.gz</param>
+    <param name="filename">openqa-control-room-main.tar.gz</param>
+  </service>
+  <service name="cargo_vendor">
+    <param name="src">*openqa-control-room*.tar.gz</param>
+    <param name="compression">zst</param>
+    <param name="update">false</param>
+    <param name="respect-lockfile">true</param>
+  </service>
+  <service name="set_version"/>
+  <service name="tar" mode="buildtime"/>
+  <service name="recompress" mode="buildtime">
+    <param name="compression">zstd</param>
+    <param name="file">*.tar</param>
+  </service>
+</services>

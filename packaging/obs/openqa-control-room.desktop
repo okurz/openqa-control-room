@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=openQA Control Room
+Comment=Judge failed openQA jobs in a 3D control room
+Exec=control-room-game
+Icon=applications-games
+Terminal=false
+Categories=Game;
+Keywords=openQA;QA;testing;judging;
