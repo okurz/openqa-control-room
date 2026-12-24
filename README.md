@@ -1,71 +1,142 @@
 # openQA Control Room
 
-A 3D game in which players judge failed openQA jobs and their LLM investigations.
+![openQA Control Room](docs/control-room.png)
+
+A 3D game in which players judge failed openQA jobs blind, mark the evidence
+they used, then rate the `openqa-llm-investigate` verdict they saw. Players do
+not know the LLM verdict until they commit to their own cause, evidence mark,
+and severity; ratings are collected as evaluation data to improve
+`openqa-llm-investigate`. Judgments stay local by default and can optionally be
+published as a job comment for other players to review.
+
 The workspace contains the engine-independent `core` crate (`ocr-core`), the
-`fetch`/`export` command-line tool (`ocr-cli`, binary `control-room`), and the
-Bevy game (`game`, binary `control-room-game`).
+`fetch`/`export`/`audio` command-line tool (`ocr-cli`, binary `control-room`),
+and the Bevy game (`game`, binary `control-room-game`).
 
-License: Apache-2.0, see `LICENSE`.
+## Requirements and install
 
-## Play the game
+- Rust 1.97.1 or newer (Bevy 0.20.1 MSRV; CI also checks 1.97.1).
+- Linux development packages for Bevy plus a working GPU/display driver.
+- Network access to an openQA host only for fetching snapshots and optional
+  comment operations.
+
+openSUSE Tumbleweed:
 
 ```sh
-cargo run -p ocr-game --release -- --data ./data
+sudo zypper install cargo rust gcc pkgconf-pkg-config alsa-devel \
+    systemd-devel wayland-devel libxkbcommon-devel libX11-devel
 ```
 
-The game loads failed/softfailed job snapshots with an LLM comment from `--data`
-and places one machine per job on the factory floor. Players are pseudonymous;
-the name is generated on first start and stored in `~/.config/ocr-game/player`
-unless `--player NAME` is given. Judgments are appended to
-`--judgments` (default `./data/judgments.jsonl`).
+Ubuntu/Debian:
 
-Options:
+```sh
+sudo apt-get install build-essential pkg-config libasound2-dev libudev-dev \
+    libwayland-dev libxkbcommon-dev libx11-dev
+```
+
+Build with the locked dependency set:
+
+```sh
+make build
+```
+
+## Quick start
+
+From a fresh clone:
+
+```sh
+git clone https://github.com/okurz/openqa-control-room.git
+cd openqa-control-room
+make fetch   # fetch failed job snapshots into ./data
+make run     # start the control room game
+```
+
+`make fetch` runs the read-only fetch (`cargo run -p ocr-cli --release --
+fetch --limit 30 --data ./data`) and stores snapshots under `./data`, which is
+ignored by git. `make run` starts the game from `./data`. Before fetching, or
+with an empty `./data`, the game stays playable and shows a status message
+telling you to fetch snapshots; the same status reports how many failed jobs
+were loaded and the current player pseudonym.
+
+Extra fetch options:
+
+```sh
+cargo run -p ocr-cli -- fetch --limit 30 --group 1 --data ./data
+cargo run -p ocr-cli -- fetch --limit 30 --job 6425326 --data ./data
+cargo run -p ocr-cli -- fetch --refresh --data ./data
+cargo run -p ocr-cli -- fetch --refresh --job 6425326 --data ./data
+```
+
+Use `--host HOST` for another openQA instance (default
+`https://openqa.opensuse.org`). `--refresh` enriches existing snapshot
+directories in place (full logs, timeline modules and missing images) without
+deleting files or touching `judgments.jsonl`; `--job ID` limits it to one job
+and also works for a single initial fetch.
+
+The game loads failed/softfailed job snapshots with an LLM comment from
+`--data` and places one machine per job on the factory floor. Players are
+pseudonymous; the name is generated on first start and stored in
+`~/.config/ocr-game/player` unless `--player NAME` is given. Judgments are
+appended to `--judgments` (default `./data/judgments.jsonl`).
+
+Game options:
 
 - `--player NAME`: override the pseudonym.
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
 - `--post-host HOST`: allow optional posting of judgments as job comments to this host only.
 - `--demo`: play without writing judgments or posting.
-- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle] [--job ID]`:
-  render one view for a few frames, save a PNG and exit without writing judgments
-  or posting. `needle` shows the large needle view with its areas.
+- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle|dossier] [--job ID] [--module NAME] [--step N]`:
+  render one view for a few frames, save a PNG and exit without writing
+  judgments or posting. Audio is silent in screenshot mode.
 - `--window WIDTHxHEIGHT`: window size, default `1280x800`.
 - `--import FILE`: add another player's judgments JSON-lines file to the
   leaderboard and comparison (can be repeated).
-- `--view dossier`: render the dossier screen in screenshot mode.
-- `--record DIR`: record the deterministic trailer sequence to frames and an
-  audio mix in `DIR` with a fixed 30 fps timestep, demo-only player/score data
-  and silent audio playback. Never writes judgments.
-- `--benchmark SECONDS`: measure warm frame time at the current window size
-  and exit (audio silent, vsync off).
 
-### Visuals and trailer
+## Controls
 
-All world textures are generated in code with mipmaps: worn floor plates with
-grooves and bolts, wall panels, calm brushed/painted machine metal with panel
-seams, bolts and vents, hazard stripes, monitor scanlines, plus three machine
-finishes. Fire uses overlapping camera-facing additive billboards with a
-procedural soft flame/noise sprite that rises, shrinks, flickers and shifts
-from white-yellow to deep red, with fewer small embers and dark smoke wisps.
-Smoke states show dark smoke columns, extinguished machines show pale steam and
-a green beacon, and alarm states show rotating red beams and lights. Additional
-effects include dust motes, light shafts, bloom, vignette and fog. UI panels
-keep their opaque backgrounds and readable text.
-
-`tools/trailer.sh` builds the release game, records the 75 s scripted trailer
-with in-game captions and smooth zoom/pan over the screenshot, earlier log
-line, needle, dependency popup, LLM text and dossier, shows the evidence
-rectangle grow and confirm over the loading screen, uses synthesized
-soundtrack/effects cues, encodes `data/video/control-room-trailer.mp4` with
-libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus three
-full-size room frames to `/tmp/opencode/trailer-frames/`.
-
-### Controls (room)
+### Room
 
 - Click the window to capture the mouse, `Esc` releases it.
 - `WASD` / arrow keys move, mouse looks around.
 - Aim at a machine; the prompt shows its job. `E` inspects it.
 - `Tab` toggles the dossier screen; `M` mutes/unmutes audio (not while typing
   a note); `,`/`.` adjust music volume and `-`/`=` adjust effects volume.
+- `J` starts judging (unjudged jobs only).
+
+### Inspect view
+
+- `←` / `→` or buttons step to the previous/next timeline step; `[` / `]` go to
+  the previous/next module. Module buttons in the timeline panel select a
+  module and jump the log to its start.
+- `N` switches the large evidence area between the screenshot and the needle
+  image (same size, match/exclude area overlays on the needle). Both scale with
+  the window. `Home` jumps the log to its start.
+- `L` cycles log sources (full autoinst log when present, module excerpts,
+  serial log).
+- Move the mouse over a panel and use the wheel to scroll logs, steps and
+  facts. Logs render only visible lines and open at the first failure marker;
+  steps list all timeline steps from the start with the first failed step
+  selected.
+- `O` opens the job page in the browser; `Esc` or `E` returns to the room.
+
+### Judging a job
+
+The flow is driven by `ocr_core::JudgmentSession`; the LLM comment stays hidden
+until Reveal.
+
+- Question: `1`/`Y` = yes, `2`/`N` = no, `S` = skip (records no judgment).
+- Evidence: click two log lines or drag a rectangle on the screenshot, then
+  `Enter` to confirm (or `Backspace` to clear). Evidence also records the
+  module and step when available.
+- Missing reason / severity: `1`, `2`, `3` or click.
+- Blind complete: `R` reveals the LLM investigation.
+- Rating: `C` cycles cause (consistent with the LLM cause), `B` toggles BISECT,
+  `R` toggles Restart, `G` cycles reasons, `N` edits the note (Enter finishes),
+  `Enter` submits.
+- Outcome effects in the room: product defect `yes` spins a red alarm light,
+  `no` puts the fire out, `unproven` leaves smoke (never shown as safe).
+- `Esc` closes or leaves the current view without recording an unfinished
+  judgment.
 
 ### Sound
 
@@ -93,48 +164,15 @@ another player, and publishing a judgment.
 `Refresh comments [R]` in the dossier fetches other players' published
 `**Control Room judgment**` comments from the configured openQA host using
 GET only, in a background thread. Both the old single-newline comment format
-and the new bullet list format are parsed; the comment author is the player.
-Other players' judgments for a job are shown only after you judged that job.
-Agreement means two distinct players recorded the same cause and evidence; it
-is not truth and is not a majority vote.
-
-### Controls (inspect view)
-
-- `←` / `→` or buttons step to the previous/next timeline step; `[` / `]` go to
-  the previous/next module. Module buttons in the timeline panel select a
-  module and jump the log to its start.
-- `N` switches the large evidence area between the screenshot and the needle
-  image (same size, match/exclude area overlays on the needle). Both scale with
-  the window. `Home` jumps the log to its start.
-- The small needle panel is replaced by the large flip view; job facts use the
-  full lower row.
-- `L` cycles log sources (full autoinst log when present, module excerpts, serial log).
-- Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
-  Logs render only visible lines and open at the first failure marker; steps list
-  all timeline steps from the start with the first failed step selected.
-- `--view marked` renders the evidence-marking view with a sample drag rectangle.
-- `O` opens the job page in the browser; `Esc` or `E` returns to the room.
-- `J` starts judging (unjudged jobs only).
-
-### Judging a job
-
-The flow is driven by `ocr_core::JudgmentSession`; the LLM comment stays hidden until Reveal.
-
-- Question: `1`/`Y` = yes, `2`/`N` = no, `S` = skip (records no judgment).
-- Evidence: click two log lines or drag a rectangle on the screenshot, then `Enter`
-  to confirm (or `Backspace` to clear).
-- Missing reason / severity: `1`, `2`, `3` or click.
-- Blind complete: `R` reveals the LLM investigation.
-- Rating: `C` cycles cause (consistent with the LLM cause), `B` toggles BISECT,
-  `R` toggles Restart, `G` cycles reasons, `N` edits the note (Enter finishes),
-  `Enter` submits.
-- Outcome effects in the room: product defect `yes` spins a red alarm light,
-  `no` puts the fire out, `unproven` leaves smoke (never shown as safe).
-- `Esc` closes or leaves the current view without recording an unfinished judgment.
+and the new bullet list format are parsed; the openQA comment author maps to
+the player. Other players' judgments for a job are shown only after you judged
+that job. Agreement means two distinct players recorded the same cause and
+evidence; it is not truth and is not a majority vote.
 
 ### Send to openQA (optional, never automatic)
 
-After rating, the game shows the exact comment text from `render_judgment_comment`.
+After rating, the game shows the exact comment text from
+`render_judgment_comment`.
 
 - `C` or "Copy to clipboard and open job page" puts the comment on the clipboard
   and opens the job page in the browser (`--host HOST`, default
@@ -149,6 +187,74 @@ After rating, the game shows the exact comment text from `render_judgment_commen
   again for the same player and job updates that comment instead of creating a
   second one.
 
+### Recording and benchmarking
+
+- `--record DIR`: record the deterministic trailer sequence to frames and an
+  audio mix in `DIR` with a fixed 30 fps timestep, demo-only player/score data
+  and silent audio playback. Never writes judgments.
+- `--benchmark SECONDS`: measure warm frame time at the current window size
+  and exit (audio silent, vsync off).
+
+### Visuals and trailer
+
+All world textures are generated in code with mipmaps: worn floor plates with
+grooves and bolts, wall panels, calm brushed/painted machine metal with panel
+seams, bolts and vents, hazard stripes, monitor scanlines, plus three machine
+finishes. Fire uses overlapping camera-facing additive billboards with a
+procedural soft flame/noise sprite that rises, shrinks, flickers and shifts
+from white-yellow to deep red, with fewer small embers and dark smoke wisps.
+Smoke states show dark smoke columns, extinguished machines show pale steam and
+a green beacon, and alarm states show rotating red beams and lights. Additional
+effects include dust motes, light shafts, bloom, vignette and fog. UI panels
+keep their opaque backgrounds and readable text.
+
+`tools/trailer.sh` builds the release game, records the 75 s scripted trailer
+with in-game captions and smooth zoom/pan over the screenshot, earlier log
+line, needle, dependency popup, LLM text and dossier, shows the evidence
+rectangle grow and confirm over the loading screen, uses synthesized
+soundtrack/effects cues, encodes `data/video/control-room-trailer.mp4` with
+libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus three
+full-size room frames to `/tmp/opencode/trailer-frames/`.
+
+## Privacy
+
+Everything is local unless you explicitly request a network operation. No
+telemetry is collected.
+
+Stored locally:
+
+- Fetched snapshots under `./data/<job_id>/`: `snapshot.json`, logs, and
+  screenshot/needle images. `snapshot.json` includes job metadata, selected
+  settings, timeline modules, parsed LLM comment, and bounded log excerpts.
+- Judgments in `./data/judgments.jsonl` (or `--judgments`): player pseudonym,
+  job id and test name, blind and final cause, evidence and evidence mark (log
+  file/line range or screenshot area with module and step), missing reason,
+  severity, ratings of the LLM verdict, optional note, and definitions version.
+- Sidecar files next to the judgments file: `<judgments>.comments.json`
+  (published comment id keyed by host, player, and job),
+  `<judgments>.progress.json` (revealed-but-unrated progress), and
+  `<judgments>.audio.json` (music/effects volume and mute).
+- The pseudonym in `~/.config/ocr-game/player`.
+- openQA API credentials are read from `~/.config/openqa/client.conf` only
+  when needed and are never logged, copied, or stored by the game.
+
+Sent only on request:
+
+- `fetch` / `fetch --refresh`: read-only GET requests to the configured openQA
+  host (default `https://openqa.opensuse.org`) to download job data, logs, and
+  images.
+- `Refresh comments [R]` in the dossier: read-only GET requests to the
+  configured openQA host for job comments.
+- Copy/open job page: opens the job URL in your browser; copying to the
+  clipboard is local.
+- Posting a comment: requires `--post-host HOST` at startup plus `P` and
+  `Y`/Enter confirmation. The rendered comment (cause, evidence, product defect,
+  severity, LLM rating, definitions version, and sanitized note) is sent to that
+  host using `~/.config/openqa/client.conf` credentials. Job snapshots, logs,
+  screenshots, and local judgment files are never uploaded. The note field is
+  included, so do not put personal data in it.
+- `--demo` and `--screenshot` never write judgments or post comments.
+
 ## Commands
 
 Fetch read-only job snapshots (defaults to https://openqa.opensuse.org, 2 requests per second):
@@ -160,19 +266,14 @@ cargo run -p ocr-cli -- fetch --refresh --data ./data
 cargo run -p ocr-cli -- fetch --refresh --job 6425326 --data ./data
 ```
 
-`--refresh` enriches existing snapshot directories in place (full logs,
-timeline modules and missing images) without deleting files or touching
-`judgments.jsonl`; `--job ID` limits it to one job and also works for a
-single initial fetch.
-
 Render the synthesized music and every effect to WAV files and print their
 peak/RMS levels:
 
 ```sh
-cargo run -p ocr-cli -- audio --out /tmp/opencode/ocr-audio
+cargo run -p ocr-cli -- audio --out /tmp/ocr-audio
 ```
 
-Export agreed judgments as JSON lines in the plan 029 schema:
+Export agreed judgments as JSON lines:
 
 ```sh
 cargo run -p ocr-cli -- export --judgments ./data/judgments.jsonl \
@@ -205,10 +306,6 @@ modules before the last failure (each with steps, tags, log line ranges and
 unique screenshot/needle paths). The full ANSI-stripped log is stored once in
 `autoinst-log.txt` beside `snapshot.json`.
 
-Sidecar files next to the judgments file: `<judgments>.comments.json` (published
-comment ids), `<judgments>.progress.json` (revealed-but-unrated progress), and
-`<judgments>.audio.json` (music/effects volumes and mute).
-
 ## Core API (`ocr-core`)
 
 - `taxonomy`: `Cause`, `Evidence`, `MissingReason`, `Severity`, `ProductDefect`,
@@ -232,3 +329,28 @@ comment ids), `<judgments>.progress.json` (revealed-but-unrated progress), and
 - `progression`: `evaluate_progress`, `leaderboard`, `compare_job`, `compare_jobs`,
   `published_judgments_from_comments`, `parse_published_judgment`, `JobContext`,
   `ProgressReport`, `AchievementId`, `ScoreBreakdown`, `rank_title`.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for setup, checks, commit expectations,
+and [SECURITY.md](SECURITY.md) for private vulnerability reporting and
+credential handling. Run `make help` for available targets.
+
+MSRV is Rust 1.97.1 (required by Bevy 0.20.1).
+
+```sh
+make test        # tests, style, security, YAML/Actions checks
+make checkstyle  # formatting, Clippy, lockfile, rustdoc checks
+make coverage    # 100% line coverage gates for ocr-core and ocr-cli
+make tidy        # format and apply Clippy fixes
+make setup-hooks # install pre-commit hooks
+```
+
+Static checks need `yamllint` and `actionlint`; security checks need
+`cargo-deny`; coverage needs `cargo-llvm-cov`. CI installs pinned versions.
+
+## License
+
+Apache-2.0, see [LICENSE](LICENSE). The bundled Hack font in
+`game/assets/fonts/` is covered by
+[game/assets/fonts/Hack-LICENSE.md](game/assets/fonts/Hack-LICENSE.md).
