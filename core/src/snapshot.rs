@@ -258,6 +258,7 @@ pub fn fetch_snapshots(
                 llm_comment,
                 fetched_at,
                 details,
+                None,
                 &mut warnings,
             )?;
             fetched += 1;
@@ -278,6 +279,7 @@ fn is_failed_or_softfailed_result(result: &str) -> bool {
     matches!(result, "failed" | "softfailed")
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_snapshot(
     client: &OpenQaClient,
     data_dir: &Path,
@@ -285,6 +287,7 @@ fn build_snapshot(
     llm_comment: LlmComment,
     fetched_at: String,
     details: serde_json::Value,
+    reuse: Option<&Snapshot>,
     warnings: &mut Vec<String>,
 ) -> Result<Snapshot, Error> {
     let raw: RawJob = serde_json::from_value(details)?;
@@ -347,7 +350,7 @@ fn build_snapshot(
         }
         selected_indices.sort_unstable();
     }
-    let mut image_cache = ImageCache::default();
+    let mut image_cache = reuse_image_cache(&job_dir, reuse);
     let mut timeline_entries: Vec<(bool, TimelineModule)> = Vec::new();
     for index in selected_indices {
         let module = &raw_modules[index];
@@ -435,6 +438,44 @@ fn select_settings(settings: &BTreeMap<String, String>) -> BTreeMap<String, Stri
         }
     }
     selected
+}
+
+fn reuse_image_cache(job_dir: &Path, existing: Option<&Snapshot>) -> ImageCache {
+    let mut cache = ImageCache::default();
+    let Some(existing) = existing else {
+        return cache;
+    };
+    let timeline_details = existing
+        .timeline
+        .iter()
+        .flat_map(|module| module.steps.iter());
+    let failing_details = existing
+        .failing_modules
+        .iter()
+        .flat_map(|module| module.details.iter());
+    for detail in failing_details.chain(timeline_details) {
+        if let (Some(name), Some(file)) = (
+            detail.screenshot.as_deref(),
+            detail.screenshot_file.as_deref(),
+        ) && job_dir.join(file).is_file()
+        {
+            cache
+                .screenshots
+                .insert(name.to_string(), Some(file.to_string()));
+        }
+        let needle_name = detail.needle.clone().or_else(|| {
+            detail
+                .needles
+                .first()
+                .and_then(|candidate| candidate.name.clone())
+        });
+        if let (Some(name), Some(file)) = (needle_name, detail.needle_image_file.as_deref())
+            && job_dir.join(file).is_file()
+        {
+            cache.needles.insert(name, Some(file.to_string()));
+        }
+    }
+    cache
 }
 
 #[derive(Default)]
@@ -888,6 +929,7 @@ fn refresh_job(
         llm_comment,
         fetched_at,
         details,
+        existing.as_ref(),
         warnings,
     )?;
     Ok(true)

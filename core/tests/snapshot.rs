@@ -980,7 +980,8 @@ fn refresh_enriches_existing_snapshot_without_touching_other_files() {
                 "logs": ["autoinst-log.txt"],
                 "testresults": [
                     {"name": "mod", "result": "failed", "details": [
-                        {"num": 1, "result": "fail", "screenshot": "shot.png", "text_data": "boom"}
+                        {"num": 1, "result": "fail", "screenshot": "shot.png",
+                         "needles": [{"name": "reuse-needle"}], "text_data": "boom"}
                     ]}
                 ]
             }})
@@ -992,6 +993,7 @@ fn refresh_enriches_existing_snapshot_without_touching_other_files() {
             (200, b"{\"jobs\":[]}".to_vec(), "application/json")
         }
         "/tests/10/images/shot.png" => (200, vec![1], "image/png"),
+        "/needles/opensuse/reuse-needle.png" => (200, vec![2], "image/png"),
         "/tests/10/file/autoinst-log.txt" => {
             (200, b"[step:t,mod,1] failed\n::: Test died\n".to_vec(), "text/plain")
         }
@@ -1005,6 +1007,15 @@ fn refresh_enriches_existing_snapshot_without_touching_other_files() {
     let mut snapshot = load_snapshot(&snapshot_path).unwrap();
     snapshot.timeline.clear();
     snapshot.autoinst_log_path = None;
+    snapshot.failing_modules[0]
+        .details
+        .push(ocr_core::StepDetail {
+            screenshot: Some("absent.png".to_string()),
+            screenshot_file: Some("screenshots/absent.png".to_string()),
+            needle: Some("absent".to_string()),
+            needle_image_file: Some("needles/absent.png".to_string()),
+            ..Default::default()
+        });
     fs::write(&snapshot_path, serde_json::to_string(&snapshot).unwrap()).unwrap();
     fs::remove_file(dir.path().join("10/autoinst-log.txt")).unwrap();
     let judgments = dir.path().join("judgments.jsonl");
@@ -1033,6 +1044,27 @@ fn refresh_enriches_existing_snapshot_without_touching_other_files() {
     let all = refresh_snapshots(&client, dir.path(), None).unwrap();
     assert_eq!(all.fetched, 1);
     assert_eq!(all.scanned, 1);
+    assert_eq!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.as_str() == "/tests/10/images/shot.png")
+            .count(),
+        1
+    );
+    assert_eq!(
+        server
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|path| path.as_str() == "/needles/opensuse/reuse-needle.png")
+            .count(),
+        1
+    );
+    assert!(dir.path().join("10/needles/reuse-needle.png").is_file());
 }
 
 #[test]
