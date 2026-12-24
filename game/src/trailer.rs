@@ -27,7 +27,7 @@ const CAPTIONS: [&str; 9] = [
     "An LLM already investigates them. How often is it right?",
     "You are the investigator.",
     "The LLM blamed the last step. The trouble started earlier.",
-    "A dependency conflict nobody noticed: the needle matched while still loading.",
+    "The test missed a dependency conflict: the needle matched while still loading.",
     "Judge blind. Mark your evidence.",
     "Then see what the machine said.",
     "Product defect? Sound the alarm.",
