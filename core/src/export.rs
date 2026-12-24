@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::judgment::Judgment;
-use crate::taxonomy::{Cause, Evidence, ProductDefect, Severity};
+use crate::taxonomy::{Cause, Evidence, ProductDefect, Severity, derive_product_defect};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
@@ -220,14 +220,22 @@ fn label_for_cause(cause: &str) -> &'static str {
     }
 }
 
-fn product_defect_for(entry: &Map<String, Value>, cause: &str) -> &'static str {
-    if entry.get("evidence").and_then(Value::as_str) == Some(Evidence::Insufficient.as_str()) {
-        return ProductDefect::Unproven.as_str();
-    }
-    match cause {
-        "product" => ProductDefect::Yes.as_str(),
-        "test" | "infrastructure" => ProductDefect::No.as_str(),
-        _ => ProductDefect::Unproven.as_str(),
+fn product_defect_for(entry: &Map<String, Value>, cause: &str) -> String {
+    let evidence = match entry.get("evidence").and_then(Value::as_str) {
+        Some(value) if value.eq_ignore_ascii_case(Evidence::Insufficient.as_str()) => {
+            Evidence::Insufficient
+        }
+        _ => Evidence::Decisive,
+    };
+    let parsed_cause = match cause {
+        "product" => Some(Cause::Product),
+        "test" => Some(Cause::Test),
+        "infrastructure" => Some(Cause::Infrastructure),
+        _ => None,
+    };
+    match parsed_cause {
+        Some(parsed) => derive_product_defect(parsed, evidence).as_str().to_string(),
+        None => ProductDefect::Unproven.as_str().to_string(),
     }
 }
 
@@ -261,8 +269,9 @@ fn merge_audited(
     if !audited.contains_key("label") {
         audited.insert("label".to_string(), json!(label_for_cause(&cause)));
     }
+    copy_missing(&mut audited, generated, "evidence");
     if !audited.contains_key("product_defect") {
-        let defect = product_defect_for(&audited, &cause).to_string();
+        let defect = product_defect_for(&audited, &cause);
         audited.insert("product_defect".to_string(), json!(defect));
     }
     let confidence = generated
@@ -285,12 +294,17 @@ fn merge_audited(
             json!(format!("ticket-audited:{reference}")),
         );
     }
-    copy_missing(&mut audited, generated, "evidence");
     copy_missing(&mut audited, generated, "severity");
     copy_missing(&mut audited, generated, "reason_rating");
     copy_missing(&mut audited, generated, "test_name");
     copy_missing(&mut audited, generated, "definitions_version");
-    if !audited.contains_key("scored") {
+    let label = audited
+        .get("label")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if label == "unclear" {
+        audited.insert("scored".to_string(), json!(false));
+    } else if !audited.contains_key("scored") {
         audited.insert("scored".to_string(), json!(true));
     }
     (audited, audited_cause, judged_cause)

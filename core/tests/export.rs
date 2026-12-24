@@ -269,6 +269,7 @@ fn normalizes_audited_causes_and_unlabelled_entries() {
     assert_eq!(result.rows[1]["cause"], "unclear");
     assert_eq!(result.rows[1]["label"], "unclear");
     assert_eq!(result.rows[1]["product_defect"], "unproven");
+    assert_eq!(result.rows[1]["scored"], false);
     assert_eq!(result.rows[2]["cause"], "product");
     assert_eq!(result.rows[2]["product_defect"], "yes");
     assert_eq!(result.rows[3]["job_id"], 45);
@@ -303,6 +304,7 @@ fn fills_missing_audited_fields_from_cause_only_entries() {
     assert_eq!(result.rows[2]["product_defect"], "no");
     assert_eq!(result.rows[3]["label"], "unclear");
     assert_eq!(result.rows[3]["product_defect"], "unproven");
+    assert_eq!(result.rows[3]["scored"], false);
     assert_eq!(result.rows[4]["cause"], "test");
     assert_eq!(result.rows[4]["label"], "test");
     assert_eq!(result.rows[4]["product_defect"], "no");
@@ -348,7 +350,7 @@ fn judgment_product_defect_matches_export_values() {
 
 #[test]
 fn agreement_requires_same_evidence_and_marks_axis_differences() {
-    let mut alice = judgment(90, "alice", Cause::Test);
+    let alice = judgment(90, "alice", Cause::Test);
     let mut bob = judgment(90, "bob", Cause::Test);
     bob.evidence = Evidence::Insufficient;
     bob.evidence_mark = None;
@@ -374,4 +376,38 @@ fn agreement_requires_same_evidence_and_marks_axis_differences() {
     let mixed_reason = export_agreed_judgments(&[alice_reason, bob_reason], None, None).unwrap();
     assert_eq!(mixed_reason.rows[0]["severity"], "non-critical");
     assert!(mixed_reason.rows[0].get("reason_rating").is_none());
+}
+
+#[test]
+fn audited_product_defect_uses_copied_evidence_and_unclear_is_unscored() {
+    let audited = AuditedDataset::from_json(
+        r#"[{"job_id":55,"label":"product"},{"job_id":56,"label":"unclear","scored":false}]"#,
+    )
+    .unwrap();
+    let mut alice = judgment(55, "alice", Cause::Test);
+    alice.evidence = Evidence::Insufficient;
+    alice.evidence_mark = None;
+    alice.missing_reason = Some(MissingReason::Unknown);
+    let mut bob = judgment(55, "bob", Cause::Test);
+    bob.evidence = Evidence::Insufficient;
+    bob.evidence_mark = None;
+    bob.missing_reason = Some(MissingReason::Unknown);
+    let mut unclear_alice = judgment(56, "alice", Cause::Test);
+    let mut unclear_bob = judgment(56, "bob", Cause::Test);
+    let result = export_agreed_judgments(
+        &[alice, bob, unclear_alice.clone(), {
+            unclear_bob.severity = Severity::Unknown;
+            unclear_bob
+        }],
+        Some(&audited),
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(result.rows[0]["product_defect"], "unproven");
+    assert_eq!(result.rows[0]["evidence"], "insufficient");
+    assert_eq!(result.rows[1]["label"], "unclear");
+    assert_eq!(result.rows[1]["scored"], false);
+    unclear_alice.reasons = ReasonRating::Grounded;
+    assert_eq!(unclear_alice.reasons, ReasonRating::Grounded);
 }
