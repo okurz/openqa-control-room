@@ -7,7 +7,7 @@ use serde_json::{Map, Value, json};
 
 use crate::error::Error;
 use crate::judgment::Judgment;
-use crate::taxonomy::{Cause, Evidence, ProductDefect};
+use crate::taxonomy::{Cause, Evidence, ProductDefect, Severity};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Conflict {
@@ -98,6 +98,7 @@ struct Selected<'a> {
     judgment: &'a Judgment,
     source: String,
     confidence: &'static str,
+    members: Vec<&'a Judgment>,
 }
 
 enum Agreement<'a> {
@@ -107,35 +108,37 @@ enum Agreement<'a> {
 }
 
 fn select_by_agreement<'a>(players: &BTreeMap<String, &'a Judgment>) -> Agreement<'a> {
-    let mut by_cause: BTreeMap<&'static str, Vec<&'a Judgment>> = BTreeMap::new();
+    let mut by_axes: BTreeMap<(&'static str, &'static str), Vec<&'a Judgment>> = BTreeMap::new();
     for judgment in players.values() {
-        by_cause
-            .entry(judgment.blind_cause.as_str())
+        by_axes
+            .entry((judgment.blind_cause.as_str(), judgment.evidence.as_str()))
             .or_default()
             .push(*judgment);
     }
-    let mut groups: Vec<Vec<&Judgment>> = by_cause
+    let mut groups: Vec<Vec<&Judgment>> = by_axes
         .into_values()
         .filter(|group| group.len() >= 2)
         .collect();
-    match groups.len() {
-        0 => Agreement::None,
-        1 => {
-            let mut group = groups.remove(0);
-            group.sort_by(|left, right| left.player.cmp(&right.player));
-            let representative = group[0];
-            let names = group
-                .iter()
-                .map(|judgment| judgment.player.as_str())
-                .collect::<Vec<_>>()
-                .join("+");
-            Agreement::Agreed(Selected {
-                judgment: representative,
-                source: format!("control-room:agreement:{names}"),
-                confidence: "plausible",
-            })
-        }
-        _ => Agreement::Disagreement,
+    if groups.len() == 1 {
+        let mut group = groups.remove(0);
+        group.sort_by(|left, right| left.player.cmp(&right.player));
+        let representative = group[0];
+        let names = group
+            .iter()
+            .map(|judgment| judgment.player.as_str())
+            .collect::<Vec<_>>()
+            .join("+");
+        return Agreement::Agreed(Selected {
+            judgment: representative,
+            source: format!("control-room:agreement:{names}"),
+            confidence: "plausible",
+            members: group,
+        });
+    }
+    if !groups.is_empty() || players.len() > 1 {
+        Agreement::Disagreement
+    } else {
+        Agreement::None
     }
 }
 
@@ -166,11 +169,21 @@ fn base_row(selected: &Selected<'_>) -> Map<String, Value> {
     );
     row.insert("confidence".to_string(), json!(selected.confidence));
     row.insert("evidence".to_string(), json!(judgment.evidence.as_str()));
-    row.insert("severity".to_string(), json!(judgment.severity.as_str()));
-    row.insert(
-        "reason_rating".to_string(),
-        json!(judgment.reasons.as_str()),
-    );
+    let members = &selected.members;
+    let first = members.first().copied().unwrap_or(judgment);
+    let same_severity = members
+        .iter()
+        .all(|member| member.severity == first.severity);
+    let severity = if same_severity {
+        first.severity.as_str()
+    } else {
+        Severity::Unknown.as_str()
+    };
+    row.insert("severity".to_string(), json!(severity));
+    let same_reasons = members.iter().all(|member| member.reasons == first.reasons);
+    if same_reasons {
+        row.insert("reason_rating".to_string(), json!(first.reasons.as_str()));
+    }
     row.insert(
         "definitions_version".to_string(),
         json!(judgment.definitions_version),
@@ -303,6 +316,7 @@ pub fn export_agreed_judgments(
                 judgment,
                 source: format!("control-room:maintainer:{}", maintainer.unwrap_or_default()),
                 confidence: "certain",
+                members: vec![judgment],
             }),
             None => select_by_agreement(&players),
         };

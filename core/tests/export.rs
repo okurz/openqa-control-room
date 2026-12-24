@@ -319,7 +319,11 @@ fn derives_unproven_when_audited_evidence_is_insufficient() {
     unproven.evidence = Evidence::Insufficient;
     unproven.evidence_mark = None;
     unproven.missing_reason = Some(MissingReason::TestReportsNothing);
-    let judgments = vec![unproven.clone(), judgment(50, "bob", Cause::Test)];
+    let mut bob = judgment(50, "bob", Cause::Test);
+    bob.evidence = Evidence::Insufficient;
+    bob.evidence_mark = None;
+    bob.missing_reason = Some(MissingReason::FileNotUploaded);
+    let judgments = vec![unproven.clone(), bob];
     let result = export_agreed_judgments(&judgments, Some(&audited), None).unwrap();
     assert_eq!(result.rows[0]["product_defect"], "unproven");
     assert_eq!(result.rows[0]["cause_confidence"], "plausible");
@@ -340,4 +344,34 @@ fn judgment_product_defect_matches_export_values() {
         width: 3,
         height: 4,
     };
+}
+
+#[test]
+fn agreement_requires_same_evidence_and_marks_axis_differences() {
+    let mut alice = judgment(90, "alice", Cause::Test);
+    let mut bob = judgment(90, "bob", Cause::Test);
+    bob.evidence = Evidence::Insufficient;
+    bob.evidence_mark = None;
+    bob.missing_reason = Some(MissingReason::Unknown);
+    let result = export_agreed_judgments(&[alice.clone(), bob], None, None).unwrap();
+    assert!(result.rows.is_empty());
+    assert_eq!(
+        result.conflicts,
+        vec![Conflict::Disagreement { job_id: 90 }]
+    );
+
+    let mut alice_severity = judgment(91, "alice", Cause::Test);
+    alice_severity.severity = Severity::Critical;
+    let bob_same_reason = judgment(91, "bob", Cause::Test);
+    let mixed_severity =
+        export_agreed_judgments(&[alice_severity, bob_same_reason], None, None).unwrap();
+    assert_eq!(mixed_severity.rows[0]["severity"], "unknown");
+    assert_eq!(mixed_severity.rows[0]["reason_rating"], "grounded");
+
+    let mut alice_reason = judgment(92, "alice", Cause::Test);
+    alice_reason.reasons = ReasonRating::MadeUp;
+    let bob_reason = judgment(92, "bob", Cause::Test);
+    let mixed_reason = export_agreed_judgments(&[alice_reason, bob_reason], None, None).unwrap();
+    assert_eq!(mixed_reason.rows[0]["severity"], "non-critical");
+    assert!(mixed_reason.rows[0].get("reason_rating").is_none());
 }
