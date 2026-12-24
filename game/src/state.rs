@@ -19,7 +19,6 @@ pub enum PaneKind {
     Logs,
     Steps,
     Facts,
-    Rating,
     Reveal,
     Comment,
 }

@@ -893,7 +893,8 @@ pub fn reveal_lines(llm: &LlmComment) -> Vec<String> {
 
 pub fn reveal_text(llm: &LlmComment, width: usize) -> String {
     let mut sections = Vec::new();
-    if !llm.summary.trim().is_empty() {
+    let has_summary = !llm.summary.trim().is_empty();
+    if has_summary {
         let mut summary = vec!["Summary:".to_string()];
         summary.extend(reflow_paragraphs(llm.summary.trim(), width));
         sections.push(summary.join("\n"));
@@ -901,9 +902,11 @@ pub fn reveal_text(llm: &LlmComment, width: usize) -> String {
     if let Some(facts) = reveal_facts_line(llm) {
         sections.push(wrap_text(&facts, width).join("\n"));
     }
-    let mut raw = vec!["Raw comment:".to_string()];
-    raw.extend(reflow_paragraphs(&llm.raw, width));
-    sections.push(raw.join("\n"));
+    if !has_summary && !llm.raw.trim().is_empty() {
+        let mut raw = vec!["Raw comment:".to_string()];
+        raw.extend(reflow_paragraphs(&llm.raw, width));
+        sections.push(raw.join("\n"));
+    }
     sections.join("\n\n")
 }
 
@@ -1667,9 +1670,20 @@ mod tests {
         let text = reveal_text(&llm, 80);
         assert!(text.contains("first line second line"));
         assert!(text.contains("* bullet one\n* bullet two"));
-        assert!(text.contains("line one line two with the last word."));
-        assert!(text.contains("* item a\n* item b"));
         assert!(text.contains("LLM: classification: test"));
+        assert!(!text.contains("Raw comment:"));
+        assert!(!text.contains("line one line two"));
+    }
+
+    #[test]
+    fn reveal_text_falls_back_to_raw_without_summary() {
+        let mut llm = sample_llm();
+        llm.summary = String::new();
+        llm.raw = "unparsed line one\nline two with the last word.".to_string();
+        let text = reveal_text(&llm, 80);
+        assert!(text.contains("Raw comment:"));
+        assert!(text.contains("unparsed line one line two with the last word."));
+        assert!(!text.contains("Summary:"));
     }
 
     #[test]
