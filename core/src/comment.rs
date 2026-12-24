@@ -309,7 +309,7 @@ pub fn render_judgment_comment(judgment: &Judgment) -> String {
         sanitized
     };
     format!(
-        "{CONTROL_ROOM_HEADER}\ncause: {} · evidence: {} · product defect: {} · severity: {}\nllm: classification {} · BISECT {} · Restart {} · reasons {}\ndefinitions: {} · note: {}\nflag:verbatim",
+        "{CONTROL_ROOM_HEADER}\n\n- cause: {} · evidence: {} · product defect: {} · severity: {}\n- llm: classification {} · BISECT {} · Restart {} · reasons {}\n- definitions: {} · note: {}\n\nflag:verbatim",
         judgment.cause.as_str(),
         judgment.evidence.as_str(),
         judgment.product_defect().as_str(),

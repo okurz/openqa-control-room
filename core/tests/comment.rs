@@ -155,13 +155,13 @@ fn renders_exact_control_room_format() {
     let rendered = render_judgment_comment(&sample_judgment());
     assert_eq!(
         rendered,
-        "**Control Room judgment** v1\ncause: test · evidence: decisive · product defect: no · severity: non-critical\nllm: classification disagree · BISECT right · Restart wrong · reasons missed-cause\ndefinitions: 1 · note: stale needle\nflag:verbatim"
+        "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification disagree · BISECT right · Restart wrong · reasons missed-cause\n- definitions: 1 · note: stale needle\n\nflag:verbatim"
     );
     let mut without_note = sample_judgment();
     without_note.note = None;
     assert!(
         render_judgment_comment(&without_note)
-            .ends_with("definitions: 1 · note: none\nflag:verbatim")
+            .ends_with("- definitions: 1 · note: none\n\nflag:verbatim")
     );
     let mut unproven = sample_judgment();
     unproven.evidence = Evidence::Insufficient;
@@ -177,9 +177,9 @@ fn renders_final_cause_and_product_defect_after_revision() {
     revised.cause = Cause::Product;
     revised.cause_rating = CauseRating::Revised(Cause::Product);
     let rendered = render_judgment_comment(&revised);
-    assert!(rendered.contains("cause: product"));
+    assert!(rendered.contains("- cause: product"));
     assert!(rendered.contains("product defect: yes"));
-    assert!(rendered.contains("llm: classification disagree"));
+    assert!(rendered.contains("- llm: classification disagree"));
 }
 
 #[test]
