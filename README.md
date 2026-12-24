@@ -38,14 +38,18 @@ Options:
 
 ### Controls (inspect view)
 
-- `←` / `→` or buttons cycle screenshots; `N` switches the large evidence area
-  between the screenshot and the needle image (same size, match/exclude area
-  overlays on the needle). Both scale with the window.
+- `←` / `→` or buttons step to the previous/next timeline step; `[` / `]` go to
+  the previous/next module. Module buttons in the timeline panel select a
+  module and jump the log to its start.
+- `N` switches the large evidence area between the screenshot and the needle
+  image (same size, match/exclude area overlays on the needle). Both scale with
+  the window. `Home` jumps the log to its start.
 - The small needle panel is replaced by the large flip view; job facts use the
   full lower row.
-- `L` cycles log excerpts (module autoinst log, serial log).
+- `L` cycles log sources (full autoinst log when present, module excerpts, serial log).
 - Move the mouse over a panel and use the wheel to scroll logs, steps and facts.
-  Logs open at the first failure marker (highlighted neutral); steps start at the first failed step.
+  Logs render only visible lines and open at the first failure marker; steps list
+  all timeline steps from the start with the first failed step selected.
 - `--view marked` renders the evidence-marking view with a sample drag rectangle.
 - `O` opens the job page in the browser; `Esc` or `E` returns to the room.
 - `J` starts judging (unjudged jobs only).
@@ -90,7 +94,14 @@ Fetch read-only job snapshots (defaults to https://openqa.opensuse.org, 2 reques
 ```sh
 cargo run -p ocr-cli -- fetch --limit 30 --data ./data
 cargo run -p ocr-cli -- fetch --limit 30 --group 1 --host https://openqa.opensuse.org
+cargo run -p ocr-cli -- fetch --refresh --data ./data
+cargo run -p ocr-cli -- fetch --refresh --job 6425326 --data ./data
 ```
+
+`--refresh` enriches existing snapshot directories in place (full logs,
+timeline modules and missing images) without deleting files or touching
+`judgments.jsonl`; `--job ID` limits it to one job and also works for a
+single initial fetch.
 
 Export agreed judgments as JSON lines in the plan 029 schema:
 
@@ -111,6 +122,7 @@ label; differing game judgments are listed on stderr as conflicts.
 data/
   <job_id>/
     snapshot.json
+    autoinst-log.txt
     screenshots/<screenshot>.png
     needles/<needle>.png
 ```
@@ -118,8 +130,11 @@ data/
 `snapshot.json` holds job id, name, test, result, group, selected settings, fetch time,
 novelty (`new`/`recurring`/`unknown`), the parsed LLM comment, failing modules with
 their step details and relative screenshot/needle paths, a bounded ANSI-stripped
-`autoinst-log.txt` excerpt around each module's failure (tail fallback), and a
-bounded serial log excerpt.
+`autoinst-log.txt` excerpt around each module's failure (tail fallback), a bounded
+serial log excerpt, and an ordered timeline of failing modules plus the passed
+modules before the last failure (each with steps, tags, log line ranges and
+unique screenshot/needle paths). The full ANSI-stripped log is stored once in
+`autoinst-log.txt` beside `snapshot.json`.
 
 ## Core API (`ocr-core`)
 
@@ -135,6 +150,7 @@ bounded serial log excerpt.
 - `client`: `OpenQaClient` read endpoints, API credentials from
   `~/.config/openqa/client.conf`, HMAC-SHA1 request signing, `create_comment`,
   `update_comment`, `upsert_comment`.
-- `snapshot`: `fetch_snapshots`, `load_snapshot`, `load_snapshots`, `Snapshot`,
-  `strip_ansi`, `failure_excerpt`, `failure_excerpt_any`.
+- `snapshot`: `fetch_snapshots`, `refresh_snapshots`, `load_snapshot`, `load_snapshots`,
+  `load_snapshots_lenient`, `Snapshot`, `TimelineModule`, `strip_ansi`,
+  `failure_excerpt`, `failure_excerpt_any`.
 - `export`: `AuditedDataset`, `export_agreed_judgments`, `Conflict`, `ExportResult`.
