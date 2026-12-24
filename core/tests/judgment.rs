@@ -474,3 +474,15 @@ fn exposes_blind_phase_details_for_the_game_ui() {
         Some(MissingReason::FileNotUploaded)
     );
 }
+
+#[test]
+fn loads_v1_judgments_when_definitions_version_is_newer() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("judgments.jsonl");
+    let mut judgment = session_at_rating().rate(rating()).unwrap();
+    judgment.definitions_version = "1".to_string();
+    append_judgment(&path, &judgment).unwrap();
+    let loaded = load_judgments(&path).unwrap();
+    assert_eq!(loaded, vec![judgment]);
+    assert_eq!(DEFINITIONS_VERSION, "2");
+}

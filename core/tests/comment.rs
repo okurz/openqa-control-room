@@ -155,13 +155,13 @@ fn renders_exact_control_room_format() {
     let rendered = render_judgment_comment(&sample_judgment());
     assert_eq!(
         rendered,
-        "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification disagree · BISECT right · Restart wrong · reasons missed-cause\n- definitions: 1 · note: stale needle\n\nflag:verbatim"
+        "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification disagree · BISECT right · Restart wrong · reasons missed-cause\n- definitions: 2 · note: stale needle\n\nflag:verbatim"
     );
     let mut without_note = sample_judgment();
     without_note.note = None;
     assert!(
         render_judgment_comment(&without_note)
-            .ends_with("- definitions: 1 · note: none\n\nflag:verbatim")
+            .ends_with("- definitions: 2 · note: none\n\nflag:verbatim")
     );
     let mut unproven = sample_judgment();
     unproven.evidence = Evidence::Insufficient;

@@ -81,6 +81,31 @@ fn exposes_three_ordered_questions_with_definitions_and_examples() {
     assert_eq!(QUESTIONS[0].cause, Cause::Infrastructure);
     assert_eq!(QUESTIONS[1].cause, Cause::Test);
     assert_eq!(QUESTIONS[2].cause, Cause::Product);
+    assert_eq!(DEFINITIONS_VERSION, "2");
+    assert_eq!(
+        QUESTIONS[0].prompt,
+        "Is the execution environment the only reason for this failure?"
+    );
+    assert!(
+        QUESTIONS[0]
+            .definition
+            .starts_with("Environment means the worker or VM host")
+    );
+    assert_eq!(QUESTIONS[1].prompt, "Is the test wrong?");
+    assert!(
+        QUESTIONS[1]
+            .definition
+            .starts_with("Say yes if the test has to change:")
+    );
+    assert_eq!(QUESTIONS[2].prompt, "Is the product broken?");
+    assert!(
+        QUESTIONS[2]
+            .definition
+            .starts_with("Say yes if the software under test does not do")
+    );
+    assert!(QUESTIONS[0].example.contains("Worker stopped"));
+    assert!(QUESTIONS[1].example.contains("investigation diff"));
+    assert!(QUESTIONS[2].example.contains("last good build"));
     for question in QUESTIONS {
         assert!(!question.prompt.is_empty());
         assert!(!question.definition.is_empty());

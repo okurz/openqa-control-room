@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-pub const DEFINITIONS_VERSION: &str = "1";
+pub const DEFINITIONS_VERSION: &str = "2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -165,20 +165,20 @@ pub struct Question {
 pub const QUESTIONS: [Question; 3] = [
     Question {
         cause: Cause::Infrastructure,
-        prompt: "Does the failure exist only through the execution environment (worker, network, mirror, openQA itself)?",
-        definition: "The failure exists only through the execution environment: worker or VM host, hypervisor, network/DNS/proxy, mirror, OBS or asset server, openQA itself (scheduler, upload, cache).",
+        prompt: "Is the execution environment the only reason for this failure?",
+        definition: "Environment means the worker or VM host, hypervisor, network/DNS/proxy, mirror, OBS or asset server, or openQA itself (scheduler, upload, cache). Say yes if the same test on the same product would pass once that is fixed.",
         example: "Worker stopped/restarted, 'No space left on device', asset fetch failure, backend died, or connection refused to a service outside the SUT while the product and test code are unchanged.",
     },
     Question {
         cause: Cause::Test,
-        prompt: "Is the test suite wrong (module, needle, schedule, data, or a stale expectation for an intended product change)?",
-        definition: "The scenario fails because the test suite is wrong: module logic, needle, schedule, YAML, test data, helper library, or a stale expectation for an intended product change.",
+        prompt: "Is the test wrong?",
+        definition: "Say yes if the test has to change: module logic, needle, schedule, YAML, test data or library, or it still expects the old behaviour after an intended product change.",
         example: "The investigation diff names a test or needle commit that explains the failure, the expected element is on screen under another name, or the assertion contradicts the documented behaviour.",
     },
     Question {
         cause: Cause::Product,
-        prompt: "Does the product behave differently from what it promises?",
-        definition: "The software under test behaves differently from what it promises: boot, installer, kernel, package, filesystem, SELinux, or a command of the product itself returning a wrong result.",
+        prompt: "Is the product broken?",
+        definition: "Say yes if the software under test does not do what it promises: boot, installer, kernel, packages, filesystem, SELinux, or a product command returning a wrong result.",
         example: "The same test code passed on the last good build, the investigation diff names no explaining test or needle commit, and the product's own log carries the error.",
     },
 ];
