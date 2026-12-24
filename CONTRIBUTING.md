@@ -42,6 +42,14 @@ without suppressing warnings or weakening tests.
   local snapshots, judgment files, or state files. Redact credentials and
   personal data from issues and logs.
 
+## OBS package
+
+Every push to `main` runs `.github/workflows/obs.yml`. The workflow vendors the
+locked crates, uploads `vendor.tar.zst` to the `vendor` GitHub release, then
+triggers the OBS source service for `home:okurz:openqa-control-room` with the
+`OBS_TRIGGER_TOKEN` repository secret. OBS rebuilds from `packaging/obs` and
+publishes the repository used in the README install commands.
+
 ## Documentation and design
 
 - `README.md`: gameplay, controls, data layout, CLI usage, and privacy model.
