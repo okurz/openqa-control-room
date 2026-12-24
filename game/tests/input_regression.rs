@@ -43,6 +43,7 @@ fn sample_jobs() -> Jobs {
         serial_log_file: None,
         serial_log_start_line: None,
         autoinst_log_path: None,
+        timeline: Vec::new(),
     };
     Jobs {
         items: vec![JobData {

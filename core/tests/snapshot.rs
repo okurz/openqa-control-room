@@ -82,8 +82,11 @@ fn fixture_server() -> MockServer {
         "/api/v1/jobs/6414862/history?previous_limit=50&next_limit=0" => {
             (200, HISTORY.as_bytes().to_vec(), "application/json")
         }
-        "/tests/6414862/images/agama-29.png" => (200, vec![1, 2, 3], "image/png"),
-        "/needles/opensuse/agama-encryption-tab-20260224.png" => (200, vec![4, 5], "image/png"),
+        "/tests/6414862/images/agama-27.png"
+        | "/tests/6414862/images/agama-28.png"
+        | "/tests/6414862/images/agama-29.png" => (200, vec![1, 2, 3], "image/png"),
+        "/needles/opensuse/agama-agma-storage-tab-20261021.png"
+        | "/needles/opensuse/agama-encryption-tab-20260224.png" => (200, vec![4, 5], "image/png"),
         "/tests/6414862/file/autoinst-log.txt" => (200, LOG_TAIL.as_bytes().to_vec(), "text/plain"),
         "/tests/6414862/file/serial0.txt" => {
             (200, b"serial line 1\nserial line 2".to_vec(), "text/plain")
@@ -139,9 +142,8 @@ fn fetches_real_shape_fixture_into_snapshot_directory() {
     let details = &snapshot.failing_modules[0].details;
     let failing = details
         .iter()
-        .find(|detail| detail.screenshot_file.is_some())
+        .find(|detail| detail.screenshot.as_deref() == Some("agama-29.png"))
         .unwrap();
-    assert_eq!(failing.screenshot.as_deref(), Some("agama-29.png"));
     assert_eq!(
         failing.screenshot_file.as_deref(),
         Some("screenshots/agama-29.png")
@@ -150,10 +152,20 @@ fn fetches_real_shape_fixture_into_snapshot_directory() {
         failing.needle_image_file.as_deref(),
         Some("needles/agama-encryption-tab-20260224.png")
     );
-    assert_eq!(snapshot.screenshots, vec!["screenshots/agama-29.png"]);
+    assert_eq!(
+        snapshot.screenshots,
+        vec![
+            "screenshots/agama-27.png",
+            "screenshots/agama-28.png",
+            "screenshots/agama-29.png"
+        ]
+    );
     assert_eq!(
         snapshot.needle_images,
-        vec!["needles/agama-encryption-tab-20260224.png"]
+        vec![
+            "needles/agama-agma-storage-tab-20261021.png",
+            "needles/agama-encryption-tab-20260224.png"
+        ]
     );
     assert!(
         dir.path()
@@ -796,4 +808,196 @@ fn snapshots_fetch_failure_excerpts_and_strip_step_text_ansi() {
     assert!(!serial.contains('\u{1b}'));
     assert_eq!(snapshot.serial_log_file.as_deref(), Some("serial0.txt"));
     assert_eq!(snapshot.serial_log_start_line, Some(1));
+}
+
+#[test]
+fn stores_passed_module_timeline_full_log_and_unique_images() {
+    let log = "\x1b[33m[step:t,p0,1] early\x1b[0m\n\
+[step:t,p2,1] two\n[step:t,p3,1] three\n[step:t,p4,1] four\n\
+[step:t,p5,1] five\n[step:t,p6,1] six\n[step:t,fail_mod,1] setup\n\
+[step:t,fail_mod,2] failed\n::: Test died: boom\n";
+    let server = MockServer::start(move |path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":100,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/100/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/100/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 100, "name": "j", "result": "failed",
+                "settings": {"BUILD": "1", "DISTRI": "opensuse"},
+                "logs": ["autoinst-log.txt"],
+                "testresults": [
+                    {"name": "p0", "result": "passed", "details": [
+                        {"num": 1, "result": "ok", "screenshot": "early.png"}
+                    ]},
+                    {"name": "p1", "result": "passed", "details": []},
+                    {"name": "p2", "result": "passed", "details": [
+                        {"num": 1, "result": "ok", "text": "two output"}
+                    ]},
+                    {"name": "p3", "result": "passed", "details": []},
+                    {"name": "p4", "result": "passed", "details": []},
+                    {"name": "p5", "result": "passed", "details": [
+                        {"num": 1, "result": "ok", "screenshot": "other.png"}
+                    ]},
+                    {"name": "p6", "result": "passed", "details": [
+                        {"num": 1, "result": "ok", "screenshot": "dup.png",
+                         "needle": "sharedneedle", "display_title": "sixth",
+                         "area": [{"type": "match", "x": 1, "y": 2, "w": 3, "h": 4}],
+                         "tags": ["boot"], "text": "six output"}
+                    ]},
+                    {"name": "fail_mod", "result": "failed", "details": [
+                        {"num": 1, "result": "ok", "screenshot": "dup.png",
+                         "needle": "sharedneedle", "display_title": "setup"},
+                        {"num": 2, "result": "fail", "text_data": "\u{1b}[31mboom\u{1b}[0m"}
+                    ]}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/100/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        "/tests/100/images/early.png" => (200, vec![0], "image/png"),
+        "/tests/100/images/other.png" => (200, vec![1], "image/png"),
+        "/tests/100/images/dup.png" => (200, vec![2], "image/png"),
+        "/needles/opensuse/sharedneedle.png" => (200, vec![3], "image/png"),
+        "/tests/100/file/autoinst-log.txt" => (200, log.as_bytes().to_vec(), "text/plain"),
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    let snapshot = load_snapshot(&dir.path().join("100/snapshot.json")).unwrap();
+    let names: Vec<&str> = snapshot
+        .timeline
+        .iter()
+        .map(|module| module.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["p2", "p3", "p4", "p5", "p6", "fail_mod"]);
+    let p6 = &snapshot.timeline[4];
+    let step = &p6.steps[0];
+    assert_eq!(step.result.as_deref(), Some("ok"));
+    assert_eq!(step.display_title.as_deref(), Some("sixth"));
+    assert_eq!(step.text.as_deref(), Some("six output"));
+    assert_eq!(step.tags, vec!["boot"]);
+    assert_eq!(step.screenshot_file.as_deref(), Some("screenshots/dup.png"));
+    assert_eq!(
+        step.needle_image_file.as_deref(),
+        Some("needles/sharedneedle.png")
+    );
+    assert_eq!(step.area.len(), 1);
+    let failing = snapshot
+        .timeline
+        .iter()
+        .find(|module| module.name == "fail_mod")
+        .unwrap();
+    assert_eq!(failing.log_start_line, Some(7));
+    assert_eq!(failing.log_end_line, Some(8));
+    assert_eq!(
+        failing.steps[0].screenshot_file.as_deref(),
+        Some("screenshots/dup.png")
+    );
+    assert_eq!(
+        snapshot.failing_modules[0].details[0]
+            .screenshot_file
+            .as_deref(),
+        Some("screenshots/dup.png")
+    );
+    assert_eq!(
+        snapshot.failing_modules[0].details[1].text_data.as_deref(),
+        Some("boom")
+    );
+    assert_eq!(
+        snapshot.screenshots,
+        vec!["screenshots/other.png", "screenshots/dup.png"]
+    );
+    assert_eq!(snapshot.needle_images, vec!["needles/sharedneedle.png"]);
+    assert_eq!(
+        snapshot.autoinst_log_path.as_deref(),
+        Some("autoinst-log.txt")
+    );
+    let stored_log = fs::read_to_string(dir.path().join("100/autoinst-log.txt")).unwrap();
+    assert_eq!(
+        stored_log,
+        log.replace("\x1b[33m", "")
+            .replace("\x1b[0m", "")
+            .replace("\x1b[31m", "")
+    );
+    assert!(!stored_log.contains('\u{1b}'));
+    let requests = server.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|path| path.as_str() == "/tests/100/images/dup.png")
+            .count(),
+        1
+    );
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|path| path.as_str() == "/needles/opensuse/sharedneedle.png")
+            .count(),
+        1
+    );
+    assert!(!requests.contains(&"/tests/100/images/early.png".to_string()));
+}
+
+#[test]
+fn handles_job_without_failing_modules() {
+    let server = MockServer::start(|path| {
+        match path {
+        "/api/v1/jobs?result=failed,softfailed&limit=100&offset=0" => (
+            200,
+            b"{\"jobs\":[{\"id\":20,\"result\":\"failed\"}]}".to_vec(),
+            "application/json",
+        ),
+        "/api/v1/jobs/20/comments" => (
+            200,
+            serde_json::json!([{"id": 1, "userName": "geekotest", "text": "**LLM Investigation summary:** Test issue"}])
+                .to_string()
+                .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/20/details" => (
+            200,
+            serde_json::json!({"job": {
+                "id": 20, "name": "j", "result": "failed",
+                "settings": {"BUILD": "1"},
+                "logs": [],
+                "testresults": [
+                    {"name": "passed", "result": "passed", "details": []}
+                ]
+            }})
+            .to_string()
+            .into_bytes(),
+            "application/json",
+        ),
+        "/api/v1/jobs/20/history?previous_limit=50&next_limit=0" => {
+            (200, b"{\"jobs\":[]}".to_vec(), "application/json")
+        }
+        other => panic!("unexpected {other}"),
+    }
+    });
+    let client = OpenQaClient::with_rate_limit(&server.url, 0.0).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let summary = fetch_snapshots(&client, dir.path(), &FetchOptions::with_limit(1)).unwrap();
+    assert_eq!(summary.fetched, 1);
+    let snapshot = load_snapshot(&dir.path().join("20/snapshot.json")).unwrap();
+    assert!(snapshot.timeline.is_empty());
+    assert!(snapshot.failing_modules.is_empty());
+    assert_eq!(snapshot.autoinst_log_path, None);
 }

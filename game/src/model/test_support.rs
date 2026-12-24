@@ -70,6 +70,7 @@ pub(super) fn sample_snapshot() -> Snapshot {
         serial_log_file: None,
         serial_log_start_line: None,
         autoinst_log_path: None,
+        timeline: Vec::new(),
     }
 }
 

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 
@@ -32,6 +32,8 @@ const LOG_EXCERPT_BEFORE: usize = 15;
 const LOG_EXCERPT_AFTER: usize = 10;
 const LOG_EXCERPT_MAX_LINE_CHARS: usize = 300;
 const LOG_EXCERPT_MAX_CHARS: usize = 8000;
+const TIMELINE_PASSED_MODULES: usize = 5;
+pub const AUTOINST_LOG_FILE: &str = "autoinst-log.txt";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -55,6 +57,23 @@ pub struct Snapshot {
     pub serial_log_start_line: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoinst_log_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub timeline: Vec<TimelineModule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TimelineModule {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub result: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<StepDetail>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_end_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -99,6 +118,8 @@ pub struct StepDetail {
     pub screenshot_file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub needle_image_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -291,6 +312,7 @@ fn build_snapshot(
         serial_log_file: None,
         serial_log_start_line: None,
         autoinst_log_path: None,
+        timeline: Vec::new(),
     };
     let autoinst_log = if raw.logs.iter().any(|name| name == "autoinst-log.txt") {
         Some(strip_ansi(
@@ -303,41 +325,87 @@ fn build_snapshot(
         .as_deref()
         .map(|log| log.lines().collect())
         .unwrap_or_default();
+    if let Some(log) = autoinst_log.as_deref() {
+        fs::write(job_dir.join(AUTOINST_LOG_FILE), log)?;
+        snapshot.autoinst_log_path = Some(AUTOINST_LOG_FILE.to_string());
+    }
     let distri = raw.settings.get("DISTRI").cloned();
-    for module in raw.testresults.into_iter().filter(is_failing_module) {
-        let module_result = module.result.unwrap_or_default();
-        let mut details = module.details;
-        for detail in &mut details {
+    let raw_modules = raw.testresults;
+    let failing_flags: Vec<bool> = raw_modules.iter().map(is_failing_module).collect();
+    let last_failing = failing_flags.iter().rposition(|failing| *failing);
+    let mut selected_indices: Vec<usize> = Vec::new();
+    if let Some(last_failing) = last_failing {
+        let passed_before: Vec<usize> = (0..last_failing)
+            .filter(|index| !failing_flags[*index])
+            .collect();
+        let start = passed_before.len().saturating_sub(TIMELINE_PASSED_MODULES);
+        selected_indices.extend_from_slice(&passed_before[start..]);
+        for (index, failing) in failing_flags.iter().enumerate() {
+            if *failing && !selected_indices.contains(&index) {
+                selected_indices.push(index);
+            }
+        }
+        selected_indices.sort_unstable();
+    }
+    let mut image_cache = ImageCache::default();
+    let mut timeline_entries: Vec<(bool, TimelineModule)> = Vec::new();
+    for index in selected_indices {
+        let module = &raw_modules[index];
+        let module_result = module.result.clone().unwrap_or_default();
+        let mut steps = module.details.clone();
+        for detail in &mut steps {
             detail.text_data = detail.text_data.as_deref().map(strip_ansi);
         }
-        let mut failing = FailingModule {
-            name: module.name,
-            category: module.category,
-            result: module_result,
-            details,
+        ensure_step_images(
+            client,
+            job_id,
+            &job_dir,
+            &mut steps,
+            distri.as_deref(),
+            &mut snapshot,
+            &mut image_cache,
+            warnings,
+        );
+        let (log_start_line, log_end_line) = module_log_range(&autoinst_lines, &module.name);
+        timeline_entries.push((
+            failing_flags[index],
+            TimelineModule {
+                name: module.name.clone(),
+                category: module.category.clone(),
+                result: module_result,
+                steps,
+                log_start_line,
+                log_end_line,
+            },
+        ));
+    }
+    for (failing, module) in &timeline_entries {
+        if !*failing {
+            continue;
+        }
+        let mut failing_module = FailingModule {
+            name: module.name.clone(),
+            category: module.category.clone(),
+            result: module.result.clone(),
+            details: module.steps.clone(),
             autoinst_log_excerpt: None,
             autoinst_log_file: None,
             autoinst_log_start_line: None,
         };
         if let Some(log) = autoinst_log.as_deref() {
             let (excerpt, start_line) =
-                failure_excerpt_with_start(&autoinst_lines, Some(&failing.name))
+                failure_excerpt_with_start(&autoinst_lines, Some(&module.name))
                     .unwrap_or_else(|| tail_excerpt_with_start(log));
-            failing.autoinst_log_excerpt = Some(excerpt);
-            failing.autoinst_log_file = Some("autoinst-log.txt".to_string());
-            failing.autoinst_log_start_line = Some(start_line);
+            failing_module.autoinst_log_excerpt = Some(excerpt);
+            failing_module.autoinst_log_file = Some(AUTOINST_LOG_FILE.to_string());
+            failing_module.autoinst_log_start_line = Some(start_line);
         }
-        save_failing_step_images(
-            client,
-            job_id,
-            &job_dir,
-            &mut failing,
-            distri.as_deref(),
-            &mut snapshot,
-            warnings,
-        );
-        snapshot.failing_modules.push(failing);
+        snapshot.failing_modules.push(failing_module);
     }
+    snapshot.timeline = timeline_entries
+        .into_iter()
+        .map(|(_, module)| module)
+        .collect();
     if let Some(serial) = raw.logs.iter().find(|name| name.starts_with("serial")) {
         let log = strip_ansi(&client.fetch_log_file(job_id, serial)?);
         let lines: Vec<&str> = log.lines().collect();
@@ -369,66 +437,41 @@ fn select_settings(settings: &BTreeMap<String, String>) -> BTreeMap<String, Stri
     selected
 }
 
-fn is_failing_step_result(result: &str) -> bool {
-    matches!(result, "fail" | "failed" | "softfail" | "softfailed")
+#[derive(Default)]
+struct ImageCache {
+    screenshots: HashMap<String, Option<String>>,
+    needles: HashMap<String, Option<String>>,
 }
 
-fn failing_step_indices(details: &[StepDetail]) -> Vec<usize> {
-    let failing: Vec<usize> = details
-        .iter()
-        .enumerate()
-        .filter(|(_, detail)| {
-            detail.screenshot.is_some()
-                && detail.result.as_deref().is_some_and(is_failing_step_result)
-        })
-        .map(|(index, _)| index)
-        .collect();
-    if !failing.is_empty() {
-        return failing;
-    }
-    details
-        .iter()
-        .enumerate()
-        .rev()
-        .find(|(_, detail)| detail.screenshot.is_some())
-        .map(|(index, _)| vec![index])
-        .unwrap_or_default()
-}
-
-fn save_failing_step_images(
+#[allow(clippy::too_many_arguments)]
+fn ensure_step_images(
     client: &OpenQaClient,
     job_id: u64,
     job_dir: &Path,
-    module: &mut FailingModule,
+    details: &mut [StepDetail],
     distri: Option<&str>,
     snapshot: &mut Snapshot,
+    cache: &mut ImageCache,
     warnings: &mut Vec<String>,
 ) {
-    for index in failing_step_indices(&module.details) {
-        let detail = &mut module.details[index];
-        let screenshot = detail.screenshot.clone().unwrap_or_default();
-        let bytes = match client.fetch_screenshot(job_id, &screenshot) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                warnings.push(format!(
-                    "Warning: skipped screenshot {screenshot} for job {job_id}: {error}"
-                ));
-                continue;
-            }
-        };
-        let safe = sanitize_filename(&screenshot);
-        let relative = format!("screenshots/{safe}");
-        let screenshot_dir = job_dir.join("screenshots");
-        if let Err(error) = fs::create_dir_all(&screenshot_dir)
-            .and_then(|_| fs::write(screenshot_dir.join(&safe), &bytes))
+    let mut stored_screenshots: HashSet<String> = snapshot.screenshots.iter().cloned().collect();
+    let mut stored_needles: HashSet<String> = snapshot.needle_images.iter().cloned().collect();
+    for detail in details {
+        if let Some(screenshot) = detail.screenshot.clone()
+            && !screenshot.trim().is_empty()
         {
-            warnings.push(format!(
-                "Warning: could not save screenshot {screenshot} for job {job_id}: {error}"
-            ));
-            continue;
+            if !cache.screenshots.contains_key(&screenshot) {
+                let result =
+                    fetch_stored_screenshot(client, job_id, job_dir, &screenshot, warnings);
+                cache.screenshots.insert(screenshot.clone(), result);
+            }
+            if let Some(relative) = cache.screenshots.get(&screenshot).cloned().flatten() {
+                detail.screenshot_file = Some(relative.clone());
+                if stored_screenshots.insert(relative.clone()) {
+                    snapshot.screenshots.push(relative);
+                }
+            }
         }
-        detail.screenshot_file = Some(relative.clone());
-        snapshot.screenshots.push(relative);
         let needle_name = detail
             .needle
             .clone()
@@ -436,29 +479,96 @@ fn save_failing_step_images(
         if let Some(needle_name) = needle_name
             && let Some(distri) = distri
         {
-            match client.fetch_needle_image(distri, &needle_name) {
-                Ok(Some(bytes)) => {
-                    let safe_needle = format!("{}.png", sanitize_filename(&needle_name));
-                    let relative = format!("needles/{safe_needle}");
-                    let needle_dir = job_dir.join("needles");
-                    if let Err(error) = fs::create_dir_all(&needle_dir)
-                        .and_then(|_| fs::write(needle_dir.join(&safe_needle), &bytes))
-                    {
-                        warnings.push(format!(
-                            "Warning: could not save needle {needle_name} for job {job_id}: {error}"
-                        ));
-                    } else {
-                        detail.needle_image_file = Some(relative.clone());
-                        snapshot.needle_images.push(relative);
-                    }
+            if !cache.needles.contains_key(&needle_name) {
+                let result =
+                    fetch_stored_needle(client, job_id, job_dir, distri, &needle_name, warnings);
+                cache.needles.insert(needle_name.clone(), result);
+            }
+            if let Some(relative) = cache.needles.get(&needle_name).cloned().flatten() {
+                detail.needle_image_file = Some(relative.clone());
+                if stored_needles.insert(relative.clone()) {
+                    snapshot.needle_images.push(relative);
                 }
-                Ok(None) => {}
-                Err(error) => warnings.push(format!(
-                    "Warning: skipped needle {needle_name} for job {job_id}: {error}"
-                )),
             }
         }
     }
+}
+
+fn fetch_stored_screenshot(
+    client: &OpenQaClient,
+    job_id: u64,
+    job_dir: &Path,
+    screenshot: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    let bytes = match client.fetch_screenshot(job_id, screenshot) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            warnings.push(format!(
+                "Warning: skipped screenshot {screenshot} for job {job_id}: {error}"
+            ));
+            return None;
+        }
+    };
+    let safe = sanitize_filename(screenshot);
+    let relative = format!("screenshots/{safe}");
+    let screenshot_dir = job_dir.join("screenshots");
+    if let Err(error) = fs::create_dir_all(&screenshot_dir)
+        .and_then(|_| fs::write(screenshot_dir.join(&safe), &bytes))
+    {
+        warnings.push(format!(
+            "Warning: could not save screenshot {screenshot} for job {job_id}: {error}"
+        ));
+        return None;
+    }
+    Some(relative)
+}
+
+fn fetch_stored_needle(
+    client: &OpenQaClient,
+    job_id: u64,
+    job_dir: &Path,
+    distri: &str,
+    needle_name: &str,
+    warnings: &mut Vec<String>,
+) -> Option<String> {
+    match client.fetch_needle_image(distri, needle_name) {
+        Ok(Some(bytes)) => {
+            let safe_needle = format!("{}.png", sanitize_filename(needle_name));
+            let relative = format!("needles/{safe_needle}");
+            let needle_dir = job_dir.join("needles");
+            if let Err(error) = fs::create_dir_all(&needle_dir)
+                .and_then(|_| fs::write(needle_dir.join(&safe_needle), &bytes))
+            {
+                warnings.push(format!(
+                    "Warning: could not save needle {needle_name} for job {job_id}: {error}"
+                ));
+                None
+            } else {
+                Some(relative)
+            }
+        }
+        Ok(None) => None,
+        Err(error) => {
+            warnings.push(format!(
+                "Warning: skipped needle {needle_name} for job {job_id}: {error}"
+            ));
+            None
+        }
+    }
+}
+
+fn module_log_range(lines: &[&str], module: &str) -> (Option<u32>, Option<u32>) {
+    let mut first = None;
+    let mut last = None;
+    for (index, line) in lines.iter().enumerate() {
+        if step_module(line) == Some(module) {
+            let number = index as u32 + 1;
+            first.get_or_insert(number);
+            last = Some(number);
+        }
+    }
+    (first, last)
 }
 
 fn step_module(line: &str) -> Option<&str> {

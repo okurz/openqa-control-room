@@ -51,6 +51,7 @@ pub(super) fn sample_jobs() -> Jobs {
         serial_log_file: None,
         serial_log_start_line: None,
         autoinst_log_path: None,
+        timeline: Vec::new(),
     };
     let image = LoadedImage {
         file: "screenshots/shot.png".to_string(),
