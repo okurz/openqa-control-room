@@ -517,8 +517,10 @@ pub fn pseudonym_from_bytes(bytes: &[u8]) -> String {
     ];
     let first = bytes.first().copied().unwrap_or(0) as usize;
     let second = bytes.get(1).copied().unwrap_or(1) as usize;
+    let suffix = ((bytes.get(2).copied().unwrap_or(0) as u32) << 8)
+        | bytes.get(3).copied().unwrap_or(0) as u32;
     format!(
-        "{}-{}",
+        "{}-{}-{suffix:04x}",
         ADJECTIVES[first % ADJECTIVES.len()],
         NOUNS[second % NOUNS.len()]
     )
@@ -544,7 +546,7 @@ pub fn resolve_player(explicit: Option<&str>, file: &Path) -> String {
             return trimmed.to_string();
         }
     }
-    let mut seed = [0u8; 2];
+    let mut seed = [0u8; 4];
     let filled = fs::File::open("/dev/urandom")
         .and_then(|mut handle| io::Read::read_exact(&mut handle, &mut seed))
         .is_ok();
@@ -554,7 +556,9 @@ pub fn resolve_player(explicit: Option<&str>, file: &Path) -> String {
             .map(|duration| duration.as_nanos())
             .unwrap_or(0);
         let mixed = nanos as u64 ^ ((std::process::id() as u64) << 17);
-        seed = mixed.to_le_bytes()[..2].try_into().unwrap_or([7, 11]);
+        seed = mixed.to_le_bytes()[..4]
+            .try_into()
+            .unwrap_or([7, 11, 13, 17]);
     }
     let name = pseudonym_from_bytes(&seed);
     if let Some(parent) = file.parent() {
@@ -1516,9 +1520,17 @@ mod tests {
 
     #[test]
     fn pseudonym_is_deterministic_and_persisted() {
-        assert_eq!(pseudonym_from_bytes(&[0, 0]), "amber-badger");
-        assert_eq!(pseudonym_from_bytes(&[1, 2]), "brisk-dingo");
-        assert_eq!(pseudonym_from_bytes(&[]), "amber-comet");
+        assert_eq!(pseudonym_from_bytes(&[0, 0]), "amber-badger-0000");
+        assert_eq!(pseudonym_from_bytes(&[1, 2]), "brisk-dingo-0000");
+        assert_eq!(
+            pseudonym_from_bytes(&[0, 0, 0x12, 0x34]),
+            "amber-badger-1234"
+        );
+        assert_eq!(pseudonym_from_bytes(&[]), "amber-comet-0000");
+        assert_ne!(
+            pseudonym_from_bytes(&[0, 0, 0, 1]),
+            pseudonym_from_bytes(&[0, 0, 0, 2])
+        );
         let dir = tempfile::tempdir().expect("tempdir");
         let file = dir.path().join("player");
         let generated = resolve_player(None, &file);
@@ -1526,6 +1538,9 @@ mod tests {
         assert_eq!(resolve_player(None, &file), generated);
         assert_eq!(resolve_player(Some("alice"), &file), "alice");
         assert_eq!(resolve_player(Some("  "), &file), generated);
+        let legacy = dir.path().join("legacy-player");
+        fs::write(&legacy, "amber-badger\n").expect("write");
+        assert_eq!(resolve_player(None, &legacy), "amber-badger");
     }
 
     #[test]
