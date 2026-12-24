@@ -2,6 +2,7 @@ pub mod assets;
 pub mod audio;
 pub mod benchmark;
 pub mod cli;
+pub mod fire;
 pub mod model;
 pub mod state;
 pub mod tasks;

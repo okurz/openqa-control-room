@@ -5,6 +5,7 @@ use ocr_game::assets::{Jobs, load_jobs_filtered, load_jobs_record};
 use ocr_game::audio::{GameAudio, setup_audio, update_audio};
 use ocr_game::benchmark::{BenchmarkState, run_benchmark};
 use ocr_game::cli::{Args, Config};
+use ocr_game::fire::{FireVisual, IdleTracker, update_fire_state};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{
     UiState, initialize_state, setup_initial_view, snapshot_load_failure_status, tick_toast,
@@ -35,7 +36,7 @@ fn main() {
         primary_window: Some(Window {
             title: "openQA Control Room".to_string(),
             resolution: WindowResolution::new(args.window.0, args.window.1),
-            decorations: args.record.is_none(),
+            decorations: args.record.is_none() && args.screenshot.is_none(),
             present_mode: if args.benchmark.is_some() || args.record.is_some() {
                 PresentMode::AutoNoVsync
             } else {
@@ -54,6 +55,8 @@ fn main() {
     .insert_resource(GameAudio::default())
     .insert_resource(BenchmarkState::default())
     .insert_resource(TrailerState::default())
+    .insert_resource(FireVisual::default())
+    .insert_resource(IdleTracker::default())
     .add_systems(
         Startup,
         (
@@ -99,6 +102,13 @@ fn main() {
         update_room_lighting
             .after(trailer_drive)
             .before(handle_action_keys),
+    );
+    app.add_systems(
+        Update,
+        update_fire_state
+            .after(handle_action_keys)
+            .before(update_audio)
+            .before(update_world_effects),
     );
     app.run();
 }

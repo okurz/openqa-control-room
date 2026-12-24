@@ -9,6 +9,7 @@ use ocr_core::{SoundEffect, synthesize_effect, synthesize_music};
 
 use crate::assets::Jobs;
 use crate::cli::Config;
+use crate::fire::FireVisual;
 use crate::model::MachineOutcome;
 use crate::state::{Overlay, UiState};
 use crate::world::{FirstPersonCamera, machine_positions};
@@ -114,6 +115,7 @@ pub fn update_audio(
     mut commands: Commands,
     config: Res<Config>,
     jobs: Res<Jobs>,
+    fire: Res<FireVisual>,
     mut state: ResMut<UiState>,
     mut audio: ResMut<GameAudio>,
     camera: Query<&GlobalTransform, With<FirstPersonCamera>>,
@@ -205,7 +207,9 @@ pub fn update_audio(
                 PlaybackSettings {
                     mode: PlaybackMode::Loop,
                     spatial: true,
-                    volume: Volume::Linear(effects_volume * effect_gain(SoundEffect::FireCrackle)),
+                    volume: Volume::Linear(
+                        effects_volume * effect_gain(SoundEffect::FireCrackle) * fire.crackle_gain,
+                    ),
                     ..default()
                 },
                 Transform::from_translation(position),
@@ -221,11 +225,11 @@ pub fn update_audio(
         sink.set_volume(Volume::Linear(music_volume));
         audio.last_music_volume = Some(music_volume);
     }
-    let fire_volume = effects_volume * effect_gain(SoundEffect::FireCrackle);
-    if audio.last_fire_volume != Some(fire_volume)
-        && let Some(mut sink) = fire_sinks.iter_mut().next()
-    {
-        sink.set_volume(Volume::Linear(fire_volume));
+    let fire_volume = effects_volume * effect_gain(SoundEffect::FireCrackle) * fire.crackle_gain;
+    if audio.last_fire_volume != Some(fire_volume) {
+        for mut sink in &mut fire_sinks {
+            sink.set_volume(Volume::Linear(fire_volume));
+        }
         audio.last_fire_volume = Some(fire_volume);
     }
 }

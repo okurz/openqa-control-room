@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 
+use crate::fire::{DEFAULT_ESCALATE_AFTER, FireStyle};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ViewKind {
     Room,
@@ -29,6 +31,19 @@ pub fn parse_window_size(input: &str) -> Result<(u32, u32), String> {
         return Err(format!("window size {width}x{height} is too small"));
     }
     Ok((width, height))
+}
+
+pub fn parse_seconds(input: &str) -> Result<f32, String> {
+    let value: f32 = input
+        .trim()
+        .parse()
+        .map_err(|_| format!("seconds must be a number, got {input:?}"))?;
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!(
+            "seconds must be a finite non-negative number, got {input:?}"
+        ));
+    }
+    Ok(value)
 }
 
 #[derive(Debug, Parser, Clone)]
@@ -65,6 +80,14 @@ pub struct Args {
     pub import: Vec<PathBuf>,
     #[arg(long)]
     pub demo: bool,
+    #[arg(long, value_enum, default_value_t = FireStyle::Escalate)]
+    pub fire: FireStyle,
+    #[arg(
+        long = "escalate-after",
+        default_value_t = DEFAULT_ESCALATE_AFTER,
+        value_parser = parse_seconds
+    )]
+    pub escalate_after: f32,
     #[arg(long, default_value = "1280x800", value_parser = parse_window_size)]
     pub window: (u32, u32),
 }
@@ -83,6 +106,8 @@ pub struct Config {
     pub screenshot: Option<PathBuf>,
     pub record_dir: Option<PathBuf>,
     pub benchmark_seconds: Option<f32>,
+    pub fire_style: FireStyle,
+    pub escalate_after: f32,
     pub player: String,
     pub persist: bool,
     pub interactive: bool,
@@ -104,6 +129,8 @@ impl Config {
             screenshot: args.screenshot.clone(),
             record_dir: args.record.clone(),
             benchmark_seconds: args.benchmark,
+            fire_style: args.fire,
+            escalate_after: args.escalate_after.max(0.0),
             player: if args.record.is_some() {
                 "Demo Agent".to_string()
             } else {
@@ -151,11 +178,47 @@ mod tests {
         assert_eq!(args.benchmark, None);
         assert_eq!(args.window, (1280, 800));
         assert!(!args.demo);
+        assert_eq!(args.fire, FireStyle::Escalate);
+        assert_eq!(args.escalate_after, 420.0);
         let config = Config::from_args(&args, "alice".to_string());
         assert!(config.persist);
         assert!(config.interactive);
         assert!(!config.screenshot_mode());
         assert!(!config.silent_audio());
+        assert_eq!(config.fire_style, FireStyle::Escalate);
+        assert_eq!(config.escalate_after, 420.0);
+    }
+
+    #[test]
+    fn parses_fire_style_and_escalation_options() {
+        for (name, expected) in [
+            ("sparkles", FireStyle::Sparkles),
+            ("flames", FireStyle::Flames),
+            ("escalate", FireStyle::Escalate),
+        ] {
+            let args = parse(&["control-room-game", "--fire", name]);
+            assert_eq!(args.fire, expected);
+            let config = Config::from_args(&args, "alice".to_string());
+            assert_eq!(config.fire_style, expected);
+        }
+        let args = parse(&[
+            "control-room-game",
+            "--fire",
+            "sparkles",
+            "--escalate-after",
+            "3.5",
+        ]);
+        assert_eq!(args.escalate_after, 3.5);
+        let config = Config::from_args(&args, "alice".to_string());
+        assert_eq!(config.fire_style, FireStyle::Sparkles);
+        assert_eq!(config.escalate_after, 3.5);
+        assert!(parse_seconds("0").is_ok());
+        assert!(parse_seconds("12.5").is_ok());
+        assert!(parse_seconds("-1").is_err());
+        assert!(parse_seconds("nan").is_err());
+        assert!(parse_seconds("abc").is_err());
+        assert!(Args::try_parse_from(["control-room-game", "--fire", "bogus"]).is_err());
+        assert!(Args::try_parse_from(["control-room-game", "--escalate-after", "-2"]).is_err());
     }
 
     #[test]

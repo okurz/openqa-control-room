@@ -11,6 +11,7 @@ use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
 
 use crate::assets::Jobs;
 use crate::cli::Config;
+use crate::fire::{FireVisual, IdleTracker};
 use crate::model::{
     MachineOutcome, blocked_by_machine, failing_screenshot_index, layout_positions, machine_label,
     pick_machine,
@@ -62,6 +63,7 @@ pub struct StatusBeacon {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ParticleKind {
+    Sparkle,
     Flame,
     Ember,
     Smoke,
@@ -187,6 +189,7 @@ pub fn setup_world(
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut images: ResMut<Assets<Image>>,
     jobs: Res<Jobs>,
+    config: Res<Config>,
     ui_assets: Res<UiAssets>,
 ) {
     let look = build_world_look(&mut images, &mut materials);
@@ -230,6 +233,16 @@ pub fn setup_world(
     let flame_core = materials.add(flame_material(Color::linear_rgb(6.0, 4.8, 3.0)));
     let flame_mid = materials.add(flame_material(Color::linear_rgb(4.8, 1.9, 0.42)));
     let flame_tail = materials.add(flame_material(Color::linear_rgb(2.0, 0.25, 0.03)));
+    let sparkle_a = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        emissive: LinearRgba::rgb(48.0, 12.0, 0.6),
+        ..default()
+    });
+    let sparkle_b = materials.add(StandardMaterial {
+        base_color: Color::BLACK,
+        emissive: LinearRgba::rgb(28.0, 3.0, 0.2),
+        ..default()
+    });
     let ember_material = materials.add(StandardMaterial {
         base_color: Color::BLACK,
         emissive: LinearRgba::rgb(70.0, 24.0, 1.5),
@@ -267,10 +280,10 @@ pub fn setup_world(
     });
 
     commands.spawn((
-        RoomDirectionalLight(2600.0),
+        RoomDirectionalLight(4200.0),
         DirectionalLight {
             color: Color::srgb(0.65, 0.78, 1.0),
-            illuminance: 2600.0,
+            illuminance: 4200.0,
             shadow_maps_enabled: true,
             ..default()
         },
@@ -284,10 +297,10 @@ pub fn setup_world(
             Color::srgb(1.0, 0.72, 0.48)
         };
         commands.spawn((
-            RoomPointLight(1_100_000.0),
+            RoomPointLight(2_400_000.0),
             PointLight {
                 color,
-                intensity: 1_100_000.0,
+                intensity: 2_400_000.0,
                 range: 16.0,
                 shadow_maps_enabled: false,
                 ..default()
@@ -299,6 +312,7 @@ pub fn setup_world(
     spawn_room(&mut commands, &mut meshes, &look);
 
     let positions = machine_positions(&jobs);
+    let sparkle_mesh = meshes.add(Sphere::new(0.14).mesh().uv(10, 6));
     let ember_mesh = meshes.add(Sphere::new(0.022).mesh().uv(6, 4));
     let billboard_mesh = meshes.add(Rectangle::new(1.0, 1.0));
     let burst_mesh = billboard_mesh.clone();
@@ -404,6 +418,30 @@ pub fn setup_world(
             });
 
         let seed = index as f32 * 1.37;
+        for particle in 0..16 {
+            let local_seed = seed + particle as f32 * 0.613;
+            let x = ((particle * 7) % 11) as f32 / 10.0 - 0.5;
+            let z = ((particle * 5) % 9) as f32 / 10.0 - 0.45;
+            let base_pos = Vec3::new(position[0] + x * 0.55, 2.55, position[2] + 0.1 + z * 0.4);
+            let material = if particle % 3 == 0 {
+                sparkle_b.clone()
+            } else {
+                sparkle_a.clone()
+            };
+            commands.spawn((
+                FireParticle {
+                    job: index,
+                    kind: ParticleKind::Sparkle,
+                    base: base_pos,
+                    seed: local_seed,
+                    speed: 0.65 + (particle % 4) as f32 * 0.08,
+                },
+                Mesh3d(sparkle_mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_translation(base_pos),
+                Visibility::Hidden,
+            ));
+        }
         commands.spawn((
             FireLight { job: index, seed },
             PointLight {
@@ -616,6 +654,8 @@ pub fn setup_world(
     });
     commands.insert_resource(FireIgnition::default());
     commands.insert_resource(LightingDimmer::default());
+    commands.insert_resource(FireVisual::for_config(&config, jobs.len()));
+    commands.insert_resource(IdleTracker::default());
 
     commands
         .spawn((
@@ -693,7 +733,7 @@ pub fn setup_world(
             .looking_at(Vec3::new(0.0, 1.65, 0.0), Vec3::Y),
         AmbientLight {
             color: Color::srgb(0.55, 0.65, 0.85),
-            brightness: 120.0,
+            brightness: 260.0,
             ..default()
         },
         Tonemapping::TonyMcMapface,
@@ -949,6 +989,7 @@ pub fn update_world_effects(
     beacons: Res<BeaconMaterials>,
     effects: Res<WorldEffectAssets>,
     ignition: Res<FireIgnition>,
+    fire: Res<FireVisual>,
     camera_query: EffectCameraQuery,
     mut particles: EffectParticleQuery,
     mut beams: EffectBeamQuery,
@@ -969,9 +1010,14 @@ pub fn update_world_effects(
             .copied()
             .unwrap_or(MachineOutcome::Fire);
         let ignite = ignition.level(particle.job);
+        let flame = fire.level(particle.job);
+        let sparkle_factor = (1.0 - flame).clamp(0.0, 1.0);
         let active = match particle.kind {
+            ParticleKind::Sparkle => {
+                outcome == MachineOutcome::Fire && ignite > 0.02 && sparkle_factor > 0.02
+            }
             ParticleKind::Flame | ParticleKind::Ember | ParticleKind::FireSmoke => {
-                outcome == MachineOutcome::Fire && ignite > 0.02
+                outcome == MachineOutcome::Fire && ignite > 0.02 && flame > 0.02
             }
             ParticleKind::Smoke => outcome == MachineOutcome::Smoke,
             ParticleKind::Steam => outcome == MachineOutcome::Safe,
@@ -986,6 +1032,17 @@ pub fn update_world_effects(
         }
         let cycle = (elapsed * particle.speed + particle.seed).rem_euclid(1.0);
         match particle.kind {
+            ParticleKind::Sparkle => {
+                let rise = 2.1;
+                let spread = 0.28;
+                let scale_base = 0.14 + cycle * 0.35;
+                let fade = (1.0 - cycle).powf(0.7);
+                let sway_x = (elapsed * 2.1 + particle.seed * 7.0).sin() * spread * (0.3 + cycle);
+                let sway_z = (elapsed * 1.7 + particle.seed * 5.0).cos() * spread * (0.3 + cycle);
+                transform.translation = particle.base + Vec3::new(sway_x, cycle * rise, sway_z);
+                let scale = (scale_base * fade.max(0.05) * ignite * sparkle_factor).max(0.05);
+                transform.scale = Vec3::splat(scale);
+            }
             ParticleKind::Flame => {
                 let rise = 1.5;
                 let sway = 0.12 * cycle;
@@ -995,11 +1052,14 @@ pub fn update_world_effects(
                 let flicker = 0.86
                     + 0.14 * (elapsed * 17.0 + particle.seed * 23.0).sin()
                     + 0.08 * (elapsed * 29.0 + particle.seed * 11.0).cos();
-                let width =
-                    (0.5 * (1.0 - cycle * 0.55) * (0.55 + 0.45 * ignite) * flicker).max(0.05);
-                let height =
-                    (0.92 * (1.0 - cycle * 0.35) * (0.45 + 0.55 * ignite) * (0.9 + 0.1 * flicker))
-                        .max(0.06);
+                let width = (0.5 * (1.0 - cycle * 0.55) * (0.55 + 0.45 * ignite) * flicker * flame)
+                    .max(0.05);
+                let height = (0.92
+                    * (1.0 - cycle * 0.35)
+                    * (0.45 + 0.55 * ignite)
+                    * (0.9 + 0.1 * flicker)
+                    * flame)
+                    .max(0.06);
                 transform.translation = Vec3::new(x, y, z);
                 transform.rotation = camera_rotation;
                 transform.scale = Vec3::new(width, height, 1.0);
@@ -1024,8 +1084,8 @@ pub fn update_world_effects(
                 transform.translation = Vec3::new(x, particle.base.y + cycle * rise, z);
                 transform.rotation = camera_rotation;
                 let shimmer = 0.75 + 0.25 * (elapsed * 13.0 + particle.seed * 17.0).sin().abs();
-                let size = (0.85 - cycle * 0.45) * (0.4 + 0.6 * ignite) * shimmer;
-                transform.scale = Vec3::splat(size.max(0.15));
+                let size = (0.85 - cycle * 0.45) * (0.4 + 0.6 * ignite) * shimmer * flame;
+                transform.scale = Vec3::splat(size.max(0.05));
             }
             ParticleKind::Smoke => {
                 let rise = 3.0;
@@ -1040,7 +1100,7 @@ pub fn update_world_effects(
             }
             ParticleKind::FireSmoke => {
                 let rise = 2.1;
-                let scale = 0.35 + cycle * 0.75;
+                let scale = (0.35 + cycle * 0.75) * flame;
                 let x = particle.base.x
                     + (elapsed * 1.1 + particle.seed * 5.0).sin() * 0.24 * (0.2 + cycle);
                 let z = particle.base.z
@@ -1111,7 +1171,7 @@ pub fn update_room_lighting(
         light.intensity = base.0 * level;
     }
     for mut light in &mut ambient {
-        light.brightness = 120.0 * level;
+        light.brightness = 260.0 * level;
     }
 }
 
@@ -1119,6 +1179,7 @@ pub fn update_machine_lights(
     time: Res<Time>,
     state: Res<UiState>,
     ignition: Res<FireIgnition>,
+    fire: Res<FireVisual>,
     mut fire_lights: Query<(&FireLight, &mut PointLight, &mut Transform)>,
     mut alarm_lights: Query<(&AlarmLight, &mut PointLight), Without<FireLight>>,
 ) {
@@ -1130,13 +1191,14 @@ pub fn update_machine_lights(
             .copied()
             .unwrap_or(MachineOutcome::Fire);
         let activeness = ignition.level(light.job);
+        let flame = fire.level(light.job);
         match outcome {
-            MachineOutcome::Fire if activeness > 0.02 => {
+            MachineOutcome::Fire if activeness > 0.02 && flame > 0.02 => {
                 point.color = Color::srgb(1.0, 0.43, 0.14);
                 let flicker = 0.72
                     + 0.2 * (elapsed * 11.0 + light.seed * 3.0).sin()
                     + 0.12 * (elapsed * 23.0 + light.seed * 7.0).sin();
-                point.intensity = (180_000.0 * flicker * activeness).max(0.0);
+                point.intensity = (180_000.0 * flicker * activeness * flame).max(0.0);
                 transform.scale = Vec3::ONE * (0.96 + 0.08 * flicker);
             }
             MachineOutcome::Safe => {
