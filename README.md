@@ -92,6 +92,17 @@ Game options:
 - `--window WIDTHxHEIGHT`: window size, default `1280x800`.
 - `--import FILE`: add another player's judgments JSON-lines file to the
   leaderboard and comparison (can be repeated).
+- `--fire sparkles|flames|escalate`: fire effect for unjudged machines,
+  default `escalate`. `sparkles` keeps the original sparkle particles;
+  `flames` shows the layered flame billboards; `escalate` starts with
+  sparkles and switches to flames after idle time.
+- `--escalate-after SECONDS`: idle seconds before escalation, default `420`
+  (7 minutes). Any movement, mouse look, key, click or scroll resets the
+  idle timer, including in inspect, judge and dossier views. Paused or
+  unfocused window time counts as idle. Escalation spreads machine by
+  machine over a few seconds with a faint crackle increase and one short
+  cue, and any input calms it back to sparkles over a few seconds. It never
+  affects score or stored data.
 
 ## Controls
 
@@ -201,21 +212,27 @@ After rating, the game shows the exact comment text from
 All world textures are generated in code with mipmaps: worn floor plates with
 grooves and bolts, wall panels, calm brushed/painted machine metal with panel
 seams, bolts and vents, hazard stripes, monitor scanlines, plus three machine
-finishes. Fire uses overlapping camera-facing additive billboards with a
-procedural soft flame/noise sprite that rises, shrinks, flickers and shifts
-from white-yellow to deep red, with fewer small embers and dark smoke wisps.
-Smoke states show dark smoke columns, extinguished machines show pale steam and
-a green beacon, and alarm states show rotating red beams and lights. Additional
-effects include dust motes, light shafts, bloom, vignette and fog. UI panels
-keep their opaque backgrounds and readable text.
+finishes. Default fire restores the earlier sparkle particles and bright room
+lighting; the optional flame style uses overlapping camera-facing additive
+billboards with a procedural soft flame/noise sprite that rises, shrinks,
+flickers and shifts from white-yellow to deep red, with fewer small embers
+and dark smoke wisps. Smoke states show dark smoke columns, extinguished
+machines show pale steam and a green beacon, and alarm states show rotating
+red beams and lights. Additional effects include dust motes, light shafts,
+bloom, vignette and fog. UI panels keep their opaque backgrounds and readable
+text.
 
 `tools/trailer.sh` builds the release game, records the 75 s scripted trailer
 with in-game captions and smooth zoom/pan over the screenshot, earlier log
-line, needle, dependency popup, LLM text and dossier, shows the evidence
-rectangle grow and confirm over the loading screen, uses synthesized
-soundtrack/effects cues, encodes `data/video/control-room-trailer.mp4` with
-libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus three
-full-size room frames to `/tmp/opencode/trailer-frames/`.
+line, needle, dependency popup, LLM text, rating panel and dossier, shows the
+evidence rectangle grow and confirm over the loading screen, moves a visible
+cursor to click the question, rating and submit buttons, holds the product
+defect alarm in the room with a slowly pulling-back camera and alarm cues,
+uses short fades between segments, uses sparkles with a short `Ignore it for
+too long...` escalation gag before the end card, synthesizes soundtrack and
+effect cues with fade-in/out tails, encodes `data/video/control-room-trailer.mp4`
+with libopenh264/AAC/yuv420p faststart, and writes a 6 s contact sheet plus
+three full-size room frames to `/tmp/opencode/trailer-frames/`.
 
 ## Privacy
 

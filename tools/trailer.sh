@@ -33,7 +33,7 @@ ffmpeg -y -hide_banner -loglevel error \
 	-frames:v 1 \
 	"$frames_dir/contact_sheet.png"
 
-for spec in "ignition:4" "fires:15" "states:65"; do
+for spec in "ignition:4" "fires:10" "states:58"; do
 	name="${spec%%:*}"
 	timestamp="${spec##*:}"
 	ffmpeg -y -hide_banner -loglevel error \

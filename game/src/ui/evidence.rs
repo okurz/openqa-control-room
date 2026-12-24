@@ -211,6 +211,7 @@ pub(super) fn build_screenshot_panel(
                             fit_size(image.size, sizing.image_max_width, image_max_height);
                         if drag_enabled {
                             area.spawn((
+                                EvidenceFrame,
                                 Node {
                                     width: px(width),
                                     height: px(height),

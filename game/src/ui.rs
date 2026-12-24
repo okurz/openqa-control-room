@@ -33,6 +33,12 @@ pub struct UiRoot;
 pub struct UiZoomRoot;
 
 #[derive(Component)]
+pub struct UiButtonAction(pub UiAction);
+
+#[derive(Component)]
+pub struct EvidenceFrame;
+
+#[derive(Component)]
 pub struct ScrollPane(pub PaneKind);
 
 #[derive(Component)]
@@ -131,6 +137,7 @@ pub fn spawn_button(
             },
             BackgroundColor(if selected { BUTTON_SELECTED } else { BUTTON_BG }),
             BorderColor::all(if selected { TEXT_ACCENT } else { PANEL_BORDER }),
+            UiButtonAction(action.clone()),
         ))
         .observe(
             move |click: On<PointerClick>,
