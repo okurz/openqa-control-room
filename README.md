@@ -42,20 +42,29 @@ make build
 
 ## Install on openSUSE Tumbleweed
 
-Install the published package with `opi`:
+Add the repository and install the package:
+
+```sh
+sudo zypper addrepo https://download.opensuse.org/repositories/home:/okurz:/openqa-control-room/openSUSE_Tumbleweed/ openqa-control-room
+sudo zypper --gpg-auto-import-keys refresh
+sudo zypper install openqa-control-room
+```
+
+Without `--gpg-auto-import-keys`, the first refresh asks
+`Do you want to reject the key, trust temporarily, or trust always? [r/t/a/?] (r):`
+and the default `r` rejects the project key; answer `a` instead.
+
+`opi` also finds the package on Tumbleweed:
 
 ```sh
 sudo zypper install opi
 opi openqa-control-room
 ```
 
-Or add the repository explicitly:
-
-```sh
-sudo zypper addrepo https://download.opensuse.org/repositories/home:/okurz:/openqa-control-room/openSUSE_Tumbleweed/ openqa-control-room
-sudo zypper refresh
-sudo zypper install openqa-control-room
-```
+`opi` queries the OBS project matching the running distribution. On
+Tumbleweed-Slowroll it searches `openSUSE:Slowroll` and does not list the
+package, which is published for `openSUSE_Tumbleweed`; use the zypper commands
+above there.
 
 Fetch snapshots and start the game:
 
