@@ -40,6 +40,9 @@ fn sample_jobs() -> Jobs {
         screenshots: vec!["screenshots/shot.png".to_string()],
         needle_images: vec![],
         serial_log_excerpt: Some("Test died: needle".to_string()),
+        serial_log_file: None,
+        serial_log_start_line: None,
+        autoinst_log_path: None,
     };
     Jobs {
         items: vec![JobData {
@@ -53,6 +56,7 @@ fn sample_jobs() -> Jobs {
             log_sources: vec![LogSource {
                 label: "serial-log.txt".to_string(),
                 file: "serial-log.txt".to_string(),
+                start_line: Some(1),
                 lines: vec!["Test died: needle".to_string()],
             }],
             steps: vec!["#1 [fail] boom".to_string()],

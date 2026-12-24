@@ -371,16 +371,22 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
         }
         ViewKind::Reveal | ViewKind::Complete => {
             let mut session = new_session(config, job_data);
-            let log_file = job_data
-                .log_sources
-                .first()
-                .map(|source| source.file.clone())
-                .unwrap_or_else(|| "autoinst-log.txt".to_string());
+            let (log_file, start_line, end_line) = match job_data.log_sources.first() {
+                Some(source) => {
+                    let last = source.lines.len().saturating_sub(1);
+                    (
+                        source.mark_file(),
+                        source.original_line(0),
+                        source.original_line(last.min(1)),
+                    )
+                }
+                None => ("excerpt:autoinst-log.txt".to_string(), 1, 2),
+            };
             let _ = session.answer(true);
             let _ = session.mark_evidence(EvidenceMark::LogLineRange {
                 file: log_file,
-                start_line: 1,
-                end_line: 2,
+                start_line,
+                end_line,
             });
             let _ = session.choose_severity(Severity::NonCritical);
             let revealed = session.reveal().ok().cloned();
@@ -1055,11 +1061,7 @@ fn select_log_line(jobs: &Jobs, state: &mut UiState, index: u32) {
     let Some(job_data) = jobs.get(job) else {
         return;
     };
-    let file = job_data
-        .log_sources
-        .get(log_source)
-        .map(|source| source.file.clone())
-        .unwrap_or_else(|| "autoinst-log.txt".to_string());
+    let source = job_data.log_sources.get(log_source).cloned();
     let changed = with_judge(state, |judge| {
         if *judge.session.phase() != Phase::MarkEvidence {
             return;
@@ -1071,7 +1073,15 @@ fn select_log_line(jobs: &Jobs, state: &mut UiState, index: u32) {
             judge.log_focus = Some(index);
         }
         if let (Some(anchor), Some(focus)) = (judge.log_anchor, judge.log_focus) {
-            judge.pending_mark = Some(log_evidence_mark(&file, anchor, focus));
+            let (file, start_line, end_line) = match &source {
+                Some(source) => (
+                    source.mark_file(),
+                    source.original_line(anchor.saturating_sub(1) as usize),
+                    source.original_line(focus.saturating_sub(1) as usize),
+                ),
+                None => ("excerpt:autoinst-log.txt".to_string(), anchor, focus),
+            };
+            judge.pending_mark = Some(log_evidence_mark(&file, start_line, end_line));
             judge.error = None;
         }
         judge.drag = None;
@@ -1281,10 +1291,15 @@ mod tests {
                 result: "fail".to_string(),
                 details: vec![],
                 autoinst_log_excerpt: Some("fail line".to_string()),
+                autoinst_log_file: None,
+                autoinst_log_start_line: None,
             }],
             screenshots: vec!["screenshots/shot.png".to_string()],
             needle_images: vec![],
             serial_log_excerpt: None,
+            serial_log_file: None,
+            serial_log_start_line: None,
+            autoinst_log_path: None,
         };
         let image = LoadedImage {
             file: "screenshots/shot.png".to_string(),
@@ -1297,8 +1312,9 @@ mod tests {
                 screenshots: vec![image],
                 needles: vec![],
                 log_sources: vec![crate::model::LogSource {
-                    label: "autoinst-log.txt · bootloader_uefi".to_string(),
+                    label: "autoinst-log.txt · bootloader_uefi (from line 1)".to_string(),
                     file: "autoinst-log.txt".to_string(),
+                    start_line: Some(1),
                     lines: vec!["line one".to_string(), "line two".to_string()],
                 }],
                 steps: vec!["#1 [fail] boom".to_string()],
@@ -2102,5 +2118,86 @@ mod tests {
                 .get("alice", 42)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn log_evidence_marks_use_original_file_lines_or_mark_excerpt_relative() {
+        let jobs = sample_jobs();
+        let config = demo_config();
+        let tasks = TaskQueue::default();
+        let mut state = state_with_inspect();
+        handle_action(UiAction::StartJudging, &jobs, &config, &mut state, &tasks);
+        handle_action(
+            UiAction::AnswerQuestion(true),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SelectLogLine(1),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SelectLogLine(2),
+            &jobs,
+            &config,
+            &mut state,
+            &tasks,
+        );
+        assert!(matches!(
+            judge(&state).pending_mark,
+            Some(EvidenceMark::LogLineRange {
+                ref file,
+                start_line: 1,
+                end_line: 2,
+            }) if file == "autoinst-log.txt"
+        ));
+
+        let mut old_jobs = sample_jobs();
+        if let Some(source) = old_jobs.items[0].log_sources.first_mut() {
+            source.start_line = None;
+            source.file = "autoinst-log.txt".to_string();
+        }
+        let mut old_state = state_with_inspect();
+        handle_action(
+            UiAction::StartJudging,
+            &old_jobs,
+            &config,
+            &mut old_state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::AnswerQuestion(true),
+            &old_jobs,
+            &config,
+            &mut old_state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SelectLogLine(1),
+            &old_jobs,
+            &config,
+            &mut old_state,
+            &tasks,
+        );
+        handle_action(
+            UiAction::SelectLogLine(2),
+            &old_jobs,
+            &config,
+            &mut old_state,
+            &tasks,
+        );
+        assert!(matches!(
+            judge(&old_state).pending_mark,
+            Some(EvidenceMark::LogLineRange {
+                ref file,
+                start_line: 1,
+                end_line: 2,
+            }) if file == "excerpt:autoinst-log.txt"
+        ));
     }
 }

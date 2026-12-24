@@ -745,7 +745,25 @@ pub fn fact_rows(snapshot: &Snapshot) -> Vec<(String, String)> {
 pub struct LogSource {
     pub label: String,
     pub file: String,
+    pub start_line: Option<u32>,
     pub lines: Vec<String>,
+}
+
+impl LogSource {
+    pub fn mark_file(&self) -> String {
+        if self.start_line.is_some() || self.file.starts_with("excerpt:") {
+            self.file.clone()
+        } else {
+            format!("excerpt:{}", self.file)
+        }
+    }
+
+    pub fn original_line(&self, index: usize) -> u32 {
+        match self.start_line {
+            Some(start) => start.saturating_add(index as u32),
+            None => index as u32 + 1,
+        }
+    }
 }
 
 pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
@@ -754,9 +772,24 @@ pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
         if let Some(text) = module.autoinst_log_excerpt.as_deref()
             && !text.trim().is_empty()
         {
+            let base_file = module
+                .autoinst_log_file
+                .clone()
+                .unwrap_or_else(|| "autoinst-log.txt".to_string());
+            let start = module.autoinst_log_start_line;
+            let file = if start.is_some() {
+                base_file.clone()
+            } else {
+                format!("excerpt:{base_file}")
+            };
+            let label = match start {
+                Some(start) => format!("{base_file} · {} (from line {start})", module.name),
+                None => format!("{base_file} · {} (excerpt-relative)", module.name),
+            };
             sources.push(LogSource {
-                label: format!("autoinst-log.txt · {}", module.name),
-                file: "autoinst-log.txt".to_string(),
+                label,
+                file,
+                start_line: start,
                 lines: text.lines().map(ToString::to_string).collect(),
             });
         }
@@ -764,9 +797,24 @@ pub fn log_sources(snapshot: &Snapshot) -> Vec<LogSource> {
     if let Some(text) = snapshot.serial_log_excerpt.as_deref()
         && !text.trim().is_empty()
     {
+        let base_file = snapshot
+            .serial_log_file
+            .clone()
+            .unwrap_or_else(|| "serial-log.txt".to_string());
+        let start = snapshot.serial_log_start_line;
+        let file = if start.is_some() {
+            base_file.clone()
+        } else {
+            format!("excerpt:{base_file}")
+        };
+        let label = match start {
+            Some(start) => format!("{base_file} (from line {start})"),
+            None => format!("{base_file} (excerpt-relative)"),
+        };
         sources.push(LogSource {
-            label: "serial-log.txt".to_string(),
-            file: "serial-log.txt".to_string(),
+            label,
+            file,
+            start_line: start,
             lines: text.lines().map(ToString::to_string).collect(),
         });
     }
@@ -1105,6 +1153,8 @@ mod tests {
                     },
                 ],
                 autoinst_log_excerpt: Some("line one\nline two".to_string()),
+                autoinst_log_file: None,
+                autoinst_log_start_line: None,
             }],
             screenshots: vec![
                 "screenshots/boot-1.png".to_string(),
@@ -1112,6 +1162,9 @@ mod tests {
             ],
             needle_images: vec!["needles/a.png".to_string(), "needles/boot.png".to_string()],
             serial_log_excerpt: Some("serial line".to_string()),
+            serial_log_file: None,
+            serial_log_start_line: None,
+            autoinst_log_path: None,
         }
     }
 
@@ -1582,14 +1635,31 @@ mod tests {
         let snapshot = sample_snapshot();
         let sources = log_sources(&snapshot);
         assert_eq!(sources.len(), 2);
-        assert_eq!(sources[0].file, "autoinst-log.txt");
+        assert_eq!(sources[0].file, "excerpt:autoinst-log.txt");
+        assert_eq!(sources[0].mark_file(), "excerpt:autoinst-log.txt");
         assert!(sources[0].label.contains("install_only"));
+        assert!(sources[0].label.contains("excerpt-relative"));
+        assert_eq!(sources[0].original_line(0), 1);
         assert_eq!(sources[0].lines, vec!["line one", "line two"]);
-        assert_eq!(sources[1].file, "serial-log.txt");
+        assert_eq!(sources[1].file, "excerpt:serial-log.txt");
+        assert_eq!(sources[1].original_line(1), 2);
         let mut empty = sample_snapshot();
         empty.failing_modules.clear();
         empty.serial_log_excerpt = None;
         assert!(log_sources(&empty).is_empty());
+        let mut with_meta = sample_snapshot();
+        if let Some(module) = with_meta.failing_modules.first_mut() {
+            module.autoinst_log_file = Some("autoinst-log.txt".to_string());
+            module.autoinst_log_start_line = Some(100);
+        }
+        with_meta.serial_log_file = Some("serial_terminal.txt".to_string());
+        with_meta.serial_log_start_line = Some(50);
+        let sources = log_sources(&with_meta);
+        assert_eq!(sources[0].file, "autoinst-log.txt");
+        assert_eq!(sources[0].mark_file(), "autoinst-log.txt");
+        assert_eq!(sources[0].original_line(2), 102);
+        assert_eq!(sources[1].file, "serial_terminal.txt");
+        assert_eq!(sources[1].original_line(0), 50);
     }
 
     #[test]

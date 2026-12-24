@@ -545,6 +545,25 @@ fn extracts_failure_excerpts_for_each_marker_and_module() {
 }
 
 #[test]
+fn tail_excerpt_starts_at_original_line_and_skips_trimmed_lines() {
+    let many: String = (0..50).map(|index| format!("line {index}\n")).collect();
+    let excerpt = tail_excerpt(&many);
+    assert!(excerpt.starts_with("line 10"));
+    let long: String = (0..50)
+        .map(|index| format!("line {index:02} {}\n", "x".repeat(200)))
+        .collect();
+    let excerpt = tail_excerpt(&long);
+    assert!(excerpt.chars().count() <= 8000);
+    assert!(excerpt.contains("line "));
+    let very_long: String = (0..50)
+        .map(|index| format!("line {index:02} {}\n", "x".repeat(400)))
+        .collect();
+    let trimmed = tail_excerpt(&very_long);
+    assert_eq!(trimmed.chars().count(), 8000);
+    assert!(trimmed.lines().count() < 40);
+}
+
+#[test]
 fn snapshots_fetch_failure_excerpts_and_strip_step_text_ansi() {
     let server = MockServer::start(|path| {
         match path {
@@ -605,6 +624,8 @@ fn snapshots_fetch_failure_excerpts_and_strip_step_text_ansi() {
     assert!(excerpt.contains("setup"));
     assert!(excerpt.contains("after"));
     assert!(!excerpt.contains('\u{1b}'));
+    assert_eq!(first.autoinst_log_file.as_deref(), Some("autoinst-log.txt"));
+    assert_eq!(first.autoinst_log_start_line, Some(1));
     assert_eq!(first.details[0].text_data.as_deref(), Some("bad"));
     let fallback = snapshot.failing_modules[1]
         .autoinst_log_excerpt
@@ -615,4 +636,6 @@ fn snapshots_fetch_failure_excerpts_and_strip_step_text_ansi() {
     assert!(serial.contains("# Result: fail"));
     assert!(serial.contains("serial after"));
     assert!(!serial.contains('\u{1b}'));
+    assert_eq!(snapshot.serial_log_file.as_deref(), Some("serial0.txt"));
+    assert_eq!(snapshot.serial_log_start_line, Some(1));
 }

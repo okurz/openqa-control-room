@@ -49,6 +49,12 @@ pub struct Snapshot {
     pub screenshots: Vec<String>,
     pub needle_images: Vec<String>,
     pub serial_log_excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_log_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serial_log_start_line: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoinst_log_path: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +65,10 @@ pub struct FailingModule {
     pub details: Vec<StepDetail>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoinst_log_excerpt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoinst_log_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autoinst_log_start_line: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -263,6 +273,9 @@ fn build_snapshot(
         screenshots: Vec::new(),
         needle_images: Vec::new(),
         serial_log_excerpt: None,
+        serial_log_file: None,
+        serial_log_start_line: None,
+        autoinst_log_path: None,
     };
     let autoinst_log = if raw.logs.iter().any(|name| name == "autoinst-log.txt") {
         Some(strip_ansi(
@@ -288,11 +301,16 @@ fn build_snapshot(
             result: module_result,
             details,
             autoinst_log_excerpt: None,
+            autoinst_log_file: None,
+            autoinst_log_start_line: None,
         };
         if let Some(log) = autoinst_log.as_deref() {
-            let excerpt = failure_excerpt_from_lines(&autoinst_lines, Some(&failing.name))
-                .unwrap_or_else(|| tail_excerpt(log));
+            let (excerpt, start_line) =
+                failure_excerpt_with_start(&autoinst_lines, Some(&failing.name))
+                    .unwrap_or_else(|| tail_excerpt_with_start(log));
             failing.autoinst_log_excerpt = Some(excerpt);
+            failing.autoinst_log_file = Some("autoinst-log.txt".to_string());
+            failing.autoinst_log_start_line = Some(start_line);
         }
         save_failing_step_images(
             client,
@@ -307,8 +325,11 @@ fn build_snapshot(
     if let Some(serial) = raw.logs.iter().find(|name| name.starts_with("serial")) {
         let log = strip_ansi(&client.fetch_log_file(job_id, serial)?);
         let lines: Vec<&str> = log.lines().collect();
-        snapshot.serial_log_excerpt =
-            Some(failure_excerpt_from_lines(&lines, None).unwrap_or_else(|| tail_excerpt(&log)));
+        let (excerpt, start_line) = failure_excerpt_with_start(&lines, None)
+            .unwrap_or_else(|| tail_excerpt_with_start(&log));
+        snapshot.serial_log_excerpt = Some(excerpt);
+        snapshot.serial_log_file = Some(serial.clone());
+        snapshot.serial_log_start_line = Some(start_line);
     }
     let serialized = format!("{}\n", serde_json::to_string_pretty(&snapshot)?);
     fs::write(job_dir.join("snapshot.json"), serialized)?;
@@ -437,16 +458,25 @@ fn mentions_module(line: &str, module: &str) -> bool {
     line.contains(&format!(",{module},"))
 }
 
-fn bound_excerpt(text: String, max_chars: usize) -> String {
+fn bound_excerpt_with_start_line(text: String, start_line: u32, max_chars: usize) -> (String, u32) {
     let count = text.chars().count();
-    if count > max_chars {
-        text.chars().skip(count - max_chars).collect()
-    } else {
-        text
+    if count <= max_chars {
+        return (text, start_line);
     }
+    let dropped = count - max_chars;
+    let skipped_newlines = text
+        .chars()
+        .take(dropped)
+        .filter(|character| *character == '\n')
+        .count();
+    let remaining: String = text.chars().skip(dropped).collect();
+    (
+        remaining,
+        start_line.saturating_add(skipped_newlines as u32),
+    )
 }
 
-fn render_excerpt(lines: &[&str], marker_index: usize) -> String {
+fn render_excerpt_with_start(lines: &[&str], marker_index: usize) -> (String, u32) {
     let start = marker_index.saturating_sub(LOG_EXCERPT_BEFORE);
     let end = (marker_index + 1 + LOG_EXCERPT_AFTER).min(lines.len());
     let excerpt = lines[start..end]
@@ -458,10 +488,10 @@ fn render_excerpt(lines: &[&str], marker_index: usize) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    bound_excerpt(excerpt, LOG_EXCERPT_MAX_CHARS)
+    bound_excerpt_with_start_line(excerpt, start as u32 + 1, LOG_EXCERPT_MAX_CHARS)
 }
 
-fn failure_excerpt_from_lines(lines: &[&str], module: Option<&str>) -> Option<String> {
+fn failure_excerpt_with_start(lines: &[&str], module: Option<&str>) -> Option<(String, u32)> {
     let mut current_module: Option<&str> = None;
     for (index, line) in lines.iter().enumerate() {
         if let Some(found) = step_module(line) {
@@ -475,10 +505,20 @@ fn failure_excerpt_from_lines(lines: &[&str], module: Option<&str>) -> Option<St
             Some(name) => current_module == Some(name) || mentions_module(line, name),
         };
         if matches {
-            return Some(render_excerpt(lines, index));
+            return Some(render_excerpt_with_start(lines, index));
         }
     }
     None
+}
+
+fn failure_excerpt_from_lines(lines: &[&str], module: Option<&str>) -> Option<String> {
+    failure_excerpt_with_start(lines, module).map(|(excerpt, _)| excerpt)
+}
+
+fn tail_excerpt_with_start(content: &str) -> (String, u32) {
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(LOG_TAIL_LINES);
+    bound_excerpt_with_start_line(lines[start..].join("\n"), start as u32 + 1, LOG_TAIL_CHARS)
 }
 
 pub fn strip_ansi(text: &str) -> String {
@@ -575,9 +615,7 @@ pub fn sanitize_filename(name: &str) -> String {
 }
 
 pub fn tail_excerpt(content: &str) -> String {
-    let lines: Vec<&str> = content.lines().collect();
-    let start = lines.len().saturating_sub(LOG_TAIL_LINES);
-    bound_excerpt(lines[start..].join("\n"), LOG_TAIL_CHARS)
+    tail_excerpt_with_start(content).0
 }
 
 fn current_timestamp() -> String {

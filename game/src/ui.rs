@@ -1055,7 +1055,11 @@ fn build_log_panel(
                         for (index, line) in source.lines.iter().enumerate() {
                             let wrapped = wrap_text(line, LOG_WRAP_CHARS);
                             let rows = wrapped.len().max(1);
-                            let text = format!("{:>4}  {}", index + 1, wrapped.join("\n      "));
+                            let text = format!(
+                                "{:>4}  {}",
+                                source.original_line(index),
+                                wrapped.join("\n      ")
+                            );
                             let is_marker = marker == Some(index);
                             spawn_log_line(
                                 scroll,
@@ -1639,7 +1643,11 @@ fn build_judge_log_panel(
                                 });
                             let wrapped = wrap_text(line, LOG_WRAP_CHARS);
                             let rows = wrapped.len().max(1);
-                            let text = format!("{:>4}  {}", index + 1, wrapped.join("\n      "));
+                            let text = format!(
+                                "{:>4}  {}",
+                                source.original_line(index),
+                                wrapped.join("\n      ")
+                            );
                             let is_marker = marker == Some(index);
                             let background = if selected {
                                 Color::srgba(0.9, 0.48, 0.16, 0.45)
