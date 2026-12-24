@@ -5,5 +5,6 @@ pub mod cli;
 pub mod model;
 pub mod state;
 pub mod tasks;
+pub mod textures;
 pub mod ui;
 pub mod world;
