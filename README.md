@@ -29,12 +29,48 @@ Options:
   render one view for a few frames, save a PNG and exit without writing judgments
   or posting. `needle` shows the large needle view with its areas.
 - `--window WIDTHxHEIGHT`: window size, default `1280x800`.
+- `--import FILE`: add another player's judgments JSON-lines file to the
+  leaderboard and comparison (can be repeated).
+- `--view dossier`: render the dossier screen in screenshot mode.
 
 ### Controls (room)
 
 - Click the window to capture the mouse, `Esc` releases it.
 - `WASD` / arrow keys move, mouse looks around.
 - Aim at a machine; the prompt shows its job. `E` inspects it.
+- `Tab` toggles the dossier screen; `M` mutes/unmutes audio (not while typing
+  a note); `,`/`.` adjust music volume and `-`/`=` adjust effects volume.
+
+### Sound
+
+All audio is synthesized in code: an original 1960s spy lounge loop (walking
+bass, brushed swing, vibes/electric piano chords, occasional tremolo guitar or
+muted brass) lasting six minutes with section variation, plus short quiet
+effects (footsteps, aim/inspect, button, evidence mark, reveal sting, alarm
+cue, fire-out hiss, smoke, achievement, spatial fire crackle). Music ducks
+while inspecting or judging. Audio is silent in screenshot mode, and a
+missing audio device does not crash the game. Music/effects volume and mute
+persist in `<judgments>.audio.json` next to the judgments file. Keys `M`,
+`,`, `.`, `-`, `=` adjust these settings and are also shown in the dossier.
+
+### Progression and dossier
+
+The dossier (`Tab`) shows personal highscore, score breakdown, spy rank,
+achievements, a local/imported/published leaderboard, and comparison with
+other players for jobs you judged. Scoring never rewards speed or agreeing or
+disagreeing with the LLM; skips and insufficient evidence give zero; re-judging
+keeps the best per-case score so points cannot be farmed. Achievements cover
+first case, evidence in a passed module before failure, log and screenshot
+evidence, honest insufficient evidence, many test groups, blind agreement with
+another player, and publishing a judgment.
+
+`Refresh comments [R]` in the dossier fetches other players' published
+`**Control Room judgment**` comments from the configured openQA host using
+GET only, in a background thread. Both the old single-newline comment format
+and the new bullet list format are parsed; the comment author is the player.
+Other players' judgments for a job are shown only after you judged that job.
+Agreement means two distinct players recorded the same cause and evidence; it
+is not truth and is not a majority vote.
 
 ### Controls (inspect view)
 
@@ -103,6 +139,13 @@ timeline modules and missing images) without deleting files or touching
 `judgments.jsonl`; `--job ID` limits it to one job and also works for a
 single initial fetch.
 
+Render the synthesized music and every effect to WAV files and print their
+peak/RMS levels:
+
+```sh
+cargo run -p ocr-cli -- audio --out /tmp/opencode/ocr-audio
+```
+
 Export agreed judgments as JSON lines in the plan 029 schema:
 
 ```sh
@@ -131,10 +174,14 @@ data/
 novelty (`new`/`recurring`/`unknown`), the parsed LLM comment, failing modules with
 their step details and relative screenshot/needle paths, a bounded ANSI-stripped
 `autoinst-log.txt` excerpt around each module's failure (tail fallback), a bounded
-serial log excerpt, and an ordered timeline of failing modules plus the passed
+serial log excerpt, and an ordered timeline of failing modules plus all executed
 modules before the last failure (each with steps, tags, log line ranges and
 unique screenshot/needle paths). The full ANSI-stripped log is stored once in
 `autoinst-log.txt` beside `snapshot.json`.
+
+Sidecar files next to the judgments file: `<judgments>.comments.json` (published
+comment ids), `<judgments>.progress.json` (revealed-but-unrated progress), and
+`<judgments>.audio.json` (music/effects volumes and mute).
 
 ## Core API (`ocr-core`)
 
@@ -154,3 +201,8 @@ unique screenshot/needle paths). The full ANSI-stripped log is stored once in
   `load_snapshots_lenient`, `Snapshot`, `TimelineModule`, `strip_ansi`,
   `failure_excerpt`, `failure_excerpt_any`.
 - `export`: `AuditedDataset`, `export_agreed_judgments`, `Conflict`, `ExportResult`.
+- `audio`: `synthesize_music`, `synthesize_effect`, `SoundEffect`, `AudioBuffer`,
+  `AudioSettings`, `audio_settings_path`, `export_audio`.
+- `progression`: `evaluate_progress`, `leaderboard`, `compare_job`, `compare_jobs`,
+  `published_judgments_from_comments`, `parse_published_judgment`, `JobContext`,
+  `ProgressReport`, `AchievementId`, `ScoreBreakdown`, `rank_title`.
