@@ -452,3 +452,34 @@ fn timeline_navigation_helpers_cover_passed_modules_and_log_window() {
     assert_eq!(end, 61);
     assert_eq!(visible_log_lines(&[], 0.0, 100.0, 1), (0, 0));
 }
+
+#[test]
+fn screenshot_and_steps_sizing_keeps_content_inside_panels() {
+    let step_caption = "Step 32 of 381 · module 6 start_install #3 · 31 / 217";
+    let caption = "start_install-3.png";
+    for (width, height) in [(1280.0, 800.0), (1920.0, 1080.0), (1024.0, 720.0)] {
+        let sizing = evidence_sizing(width, height);
+        let inner_width = sizing.image_max_width + 4.0;
+        let controls = evidence_controls_height(inner_width, step_caption, caption);
+        let image_height = evidence_image_max_height(
+            sizing.panel_height,
+            inner_width,
+            step_caption,
+            caption,
+            sizing.image_max_height,
+        );
+        assert!(image_height + controls + 26.0 <= sizing.panel_height + 0.01);
+    }
+    let wide = evidence_controls_height(900.0, "step", "shot.png");
+    let narrow = evidence_controls_height(300.0, "step", "shot.png");
+    assert!(narrow > wide);
+    let longer = evidence_controls_height(300.0, &"long caption ".repeat(10), "shot.png");
+    assert!(longer > narrow);
+    let entries = vec![
+        "first entry with some text".to_string(),
+        "second entry with some text".to_string(),
+        "third entry with some text".to_string(),
+    ];
+    assert_eq!(step_entries_scroll_offset(&entries, 0, 20, 15.0, 5.0), 0.0);
+    assert!(step_entries_scroll_offset(&entries, 2, 20, 15.0, 5.0) > 40.0);
+}

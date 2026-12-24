@@ -70,6 +70,61 @@ pub(super) fn build_screenshot_panel(
         .flatten();
     let shown_needle =
         needle_index.and_then(|index| job.needles.get(index).map(|image| (index, image)));
+    let caption = if show_needle {
+        match shown_needle {
+            Some((_, image)) => {
+                let file = image.file.rsplit('/').next().unwrap_or(&image.file);
+                format!("Needle: {file}   green=match · red=exclude")
+            }
+            None => "No needle image".to_string(),
+        }
+    } else {
+        job.screenshots
+            .get(current)
+            .map(|image| {
+                image
+                    .file
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&image.file)
+                    .to_string()
+            })
+            .unwrap_or_else(|| "no screenshot".to_string())
+    };
+    let step_caption = job
+        .timeline
+        .get(step)
+        .map(|entry| {
+            format!(
+                "Step {} of {} · module {} {}{} · {}/{}",
+                step + 1,
+                job.timeline.len(),
+                entry.module_index + 1,
+                entry.module_name,
+                entry
+                    .detail
+                    .num
+                    .map(|num| format!(" #{num}"))
+                    .unwrap_or_default(),
+                if total == 0 { 0 } else { current + 1 },
+                total
+            )
+        })
+        .unwrap_or_else(|| {
+            format!(
+                "screenshot {}/{}",
+                if total == 0 { 0 } else { current + 1 },
+                total
+            )
+        });
+    let inner_width = sizing.image_max_width + 4.0;
+    let image_max_height = evidence_image_max_height(
+        sizing.panel_height,
+        inner_width,
+        &step_caption,
+        &caption,
+        sizing.image_max_height,
+    );
     parent
         .spawn((
             panel_node(Val::Px(sizing.panel_height), 0.0, FlexDirection::Column),
@@ -94,11 +149,8 @@ pub(super) fn build_screenshot_panel(
                 .with_children(|area| {
                     if show_needle {
                         if let Some((index, image)) = shown_needle {
-                            let (width, height) = fit_size(
-                                image.size,
-                                sizing.image_max_width,
-                                sizing.image_max_height,
-                            );
+                            let (width, height) =
+                                fit_size(image.size, sizing.image_max_width, image_max_height);
                             area.spawn((
                                 Node {
                                     width: px(width),
@@ -156,7 +208,7 @@ pub(super) fn build_screenshot_panel(
                         }
                     } else if let Some(image) = job.screenshots.get(current) {
                         let (width, height) =
-                            fit_size(image.size, sizing.image_max_width, sizing.image_max_height);
+                            fit_size(image.size, sizing.image_max_width, image_max_height);
                         if drag_enabled {
                             area.spawn((
                                 Node {
@@ -319,54 +371,8 @@ pub(super) fn build_screenshot_panel(
                                 show_needle,
                             );
                         });
-                    let caption = if show_needle {
-                        match shown_needle {
-                            Some((_, image)) => {
-                                let file = image.file.rsplit('/').next().unwrap_or(&image.file);
-                                format!("Needle: {file}   green=match · red=exclude")
-                            }
-                            None => "No needle image".to_string(),
-                        }
-                    } else {
-                        job.screenshots
-                            .get(current)
-                            .map(|image| {
-                                image
-                                    .file
-                                    .rsplit('/')
-                                    .next()
-                                    .unwrap_or(&image.file)
-                                    .to_string()
-                            })
-                            .unwrap_or_else(|| "no screenshot".to_string())
-                    };
-                    let entry = job.timeline.get(step);
-                    let step_caption = entry
-                        .map(|entry| {
-                            format!(
-                                "Step {} of {} · module {} {}{}  screenshot {} / {}",
-                                step + 1,
-                                job.timeline.len(),
-                                entry.module_index + 1,
-                                entry.module_name,
-                                entry
-                                    .detail
-                                    .num
-                                    .map(|num| format!(" #{num}"))
-                                    .unwrap_or_default(),
-                                if total == 0 { 0 } else { current + 1 },
-                                total
-                            )
-                        })
-                        .unwrap_or_else(|| {
-                            format!(
-                                "screenshot {} / {}",
-                                if total == 0 { 0 } else { current + 1 },
-                                total
-                            )
-                        });
-                    spawn_label(controls, assets, step_caption, 12.0, TEXT_ACCENT);
-                    spawn_label(controls, assets, caption, 12.0, TEXT_DIM);
+                    spawn_label(controls, assets, &step_caption, 12.0, TEXT_ACCENT);
+                    spawn_label(controls, assets, &caption, 12.0, TEXT_DIM);
                 });
         });
 }

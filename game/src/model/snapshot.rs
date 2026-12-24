@@ -335,8 +335,79 @@ pub fn evidence_sizing(window_width: f32, window_height: f32) -> EvidenceSizing 
     EvidenceSizing {
         panel_height,
         image_max_width: (panel_inner_width - 4.0).max(80.0),
-        image_max_height: (panel_height - 78.0).max(80.0),
+        image_max_height: (panel_height - 150.0).max(80.0),
     }
+}
+
+pub const CONTROL_BUTTON_LABELS: [&str; 5] = [
+    "Prev step [←]",
+    "Next step [→]",
+    "Prev mod [[",
+    "Next mod ]]",
+    "Needle [N]",
+];
+
+fn wrapped_control_rows(inner_width: f32) -> usize {
+    let mut rows = 1usize;
+    let mut used = 0.0f32;
+    for label in CONTROL_BUTTON_LABELS {
+        let width = label.chars().count() as f32 * 9.2 + 26.0;
+        let needed = if used > 0.0 {
+            used + 8.0 + width
+        } else {
+            width
+        };
+        if used > 0.0 && needed > inner_width {
+            rows += 1;
+            used = width;
+        } else {
+            used = needed;
+        }
+    }
+    rows
+}
+
+fn caption_lines(text: &str, chars_per_line: f32) -> usize {
+    let chars = text.chars().count() as f32;
+    ((chars / chars_per_line.max(1.0)).ceil() as usize).max(1)
+}
+
+pub fn evidence_controls_height(inner_width: f32, step_caption: &str, caption: &str) -> f32 {
+    let inner = inner_width.max(80.0);
+    let rows = wrapped_control_rows(inner) as f32;
+    let rows_height = rows * 38.0 + (rows - 1.0).max(0.0) * 4.0;
+    let chars_per_line = (inner / 7.3).max(1.0);
+    let lines =
+        caption_lines(step_caption, chars_per_line) + caption_lines(caption, chars_per_line);
+    rows_height + 6.0 + lines as f32 * 16.0
+}
+
+pub fn evidence_image_max_height(
+    panel_height: f32,
+    inner_width: f32,
+    step_caption: &str,
+    caption: &str,
+    cap: f32,
+) -> f32 {
+    let controls = evidence_controls_height(inner_width, step_caption, caption);
+    (panel_height - controls - 26.0).max(16.0).min(cap)
+}
+
+pub fn step_entries_scroll_offset(
+    entries: &[String],
+    selected: usize,
+    wrap_chars: usize,
+    line_height: f32,
+    gap: f32,
+) -> f32 {
+    let heights: Vec<f32> = entries
+        .iter()
+        .map(|entry| {
+            let rows = wrap_text(entry, wrap_chars).len().max(1);
+            rows as f32 * line_height + gap
+        })
+        .collect();
+    log_scroll_for_line(&heights, selected.min(heights.len()))
 }
 
 pub fn areas_for_screenshot(snapshot: &Snapshot, shot_index: usize) -> Vec<NeedleArea> {

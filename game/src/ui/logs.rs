@@ -1,25 +1,25 @@
 use super::*;
 
-pub(super) fn spawn_log_line(
+fn spawn_line_node(
     scroll: &mut ChildSpawnerCommands,
     assets: &UiAssets,
     text: String,
-    rows: usize,
+    height: f32,
     background: Color,
     color: Color,
-    click_line: Option<u32>,
+    action: Option<UiAction>,
 ) {
     let mut entity = scroll.spawn((
         Node {
             width: percent(100),
-            height: px(rows as f32 * LOG_LINE_HEIGHT + LOG_LINE_GAP),
+            height: px(height),
             flex_shrink: 0.0,
             ..default()
         },
         BackgroundColor(background),
         Pickable::default(),
     ));
-    if let Some(line_number) = click_line {
+    if let Some(action) = action {
         entity.observe(
             move |click: On<PointerClick>,
                   jobs: Res<Jobs>,
@@ -29,13 +29,7 @@ pub(super) fn spawn_log_line(
                 if click.button != PointerButton::Primary {
                     return;
                 }
-                handle_action(
-                    UiAction::SelectLogLine(line_number),
-                    &jobs,
-                    &config,
-                    &mut state,
-                    &tasks,
-                );
+                handle_action(action.clone(), &jobs, &config, &mut state, &tasks);
             },
         );
     }
@@ -48,6 +42,26 @@ pub(super) fn spawn_log_line(
             Pickable::IGNORE,
         ));
     });
+}
+
+pub(super) fn spawn_log_line(
+    scroll: &mut ChildSpawnerCommands,
+    assets: &UiAssets,
+    text: String,
+    rows: usize,
+    background: Color,
+    color: Color,
+    click_line: Option<u32>,
+) {
+    spawn_line_node(
+        scroll,
+        assets,
+        text,
+        rows as f32 * LOG_LINE_HEIGHT + LOG_LINE_GAP,
+        background,
+        color,
+        click_line.map(UiAction::SelectLogLine),
+    );
 }
 
 pub(super) fn build_log_panel(
@@ -120,7 +134,7 @@ pub(super) fn build_log_panel_view(
     let bottom_spacer = (total_height - log_scroll_for_line(&heights, visible_end)).max(0.0);
     parent
         .spawn((
-            panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
+            panel_node(Val::Px(0.0), 1.8, FlexDirection::Column),
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
@@ -273,37 +287,46 @@ pub(super) fn build_timeline_panel(
     }
     parent
         .spawn((
-            panel_node(Val::Auto, 0.0, FlexDirection::Column),
+            Node {
+                width: percent(100),
+                flex_direction: FlexDirection::Column,
+                padding: UiRect::all(px(5)),
+                border: px(1).all(),
+                border_radius: BorderRadius::all(px(4)),
+                flex_shrink: 0.0,
+                ..default()
+            },
             BackgroundColor(PANEL_BG),
             BorderColor::all(PANEL_BORDER),
         ))
         .with_children(|panel| {
-            spawn_label(
-                panel,
-                assets,
-                format!(
-                    "TIMELINE  module {} of {}",
-                    (current_module + 1).min(modules.len()),
-                    modules.len()
-                ),
-                13.5,
-                TEXT_ACCENT,
-            );
             panel
                 .spawn((
                     Node {
                         width: percent(100),
                         flex_direction: FlexDirection::Row,
                         flex_wrap: FlexWrap::Wrap,
-                        column_gap: px(6),
-                        row_gap: px(4),
+                        align_items: AlignItems::Center,
+                        column_gap: px(4),
+                        row_gap: px(2),
                         ..default()
                     },
                     Pickable::IGNORE,
                 ))
                 .with_children(|row| {
+                    spawn_label(
+                        row,
+                        assets,
+                        format!(
+                            "MODULES {}/{}",
+                            (current_module + 1).min(modules.len()),
+                            modules.len()
+                        ),
+                        10.5,
+                        TEXT_ACCENT,
+                    );
                     for (index, module) in modules.iter().enumerate() {
-                        spawn_button(
+                        spawn_chip(
                             row,
                             assets,
                             format!("{} [{}]", module.name, module.result),
@@ -321,6 +344,13 @@ pub(super) fn build_steps_panel(
     job: &JobData,
     selected_step: usize,
 ) {
+    let initial_scroll = step_entries_scroll_offset(
+        &job.steps,
+        selected_step,
+        STEP_WRAP_CHARS,
+        LOG_LINE_HEIGHT,
+        STEP_LINE_GAP,
+    );
     parent
         .spawn((
             panel_node(Val::Px(0.0), 1.0, FlexDirection::Column),
@@ -331,7 +361,7 @@ pub(super) fn build_steps_panel(
             spawn_label(
                 panel,
                 assets,
-                format!("STEP OUTPUT ({} steps, from start)", job.steps.len()),
+                format!("STEP OUTPUT ({} steps)", job.steps.len()),
                 13.5,
                 TEXT_ACCENT,
             );
@@ -345,10 +375,9 @@ pub(super) fn build_steps_panel(
                         min_height: px(0),
                         overflow: Overflow::scroll_y(),
                         flex_direction: FlexDirection::Column,
-                        row_gap: px(5),
                         ..default()
                     },
-                    ScrollPosition::default(),
+                    ScrollPosition(Vec2::new(0.0, initial_scroll)),
                 ))
                 .with_children(|scroll| {
                     if job.steps.is_empty() {
@@ -359,18 +388,18 @@ pub(super) fn build_steps_panel(
                         let rows = wrapped.len().max(1);
                         let text = wrapped.join("\n");
                         let selected = index == selected_step;
-                        spawn_log_line(
+                        spawn_line_node(
                             scroll,
                             assets,
                             text,
-                            rows,
+                            rows as f32 * LOG_LINE_HEIGHT + STEP_LINE_GAP,
                             if selected { MARKER_BG } else { Color::NONE },
                             if selected {
                                 Color::srgb(0.96, 0.99, 1.0)
                             } else {
                                 Color::srgb(0.82, 0.88, 0.95)
                             },
-                            None,
+                            Some(UiAction::SelectStep(index)),
                         );
                     }
                 });
