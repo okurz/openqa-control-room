@@ -950,7 +950,7 @@ mod tests {
         assert!(
             caption_at(40.0)
                 .0
-                .contains("dependency conflict nobody noticed")
+                .contains("test missed a dependency conflict")
         );
         assert_eq!(caption_at(50.0), (CAPTIONS[5], false));
         assert_eq!(caption_at(60.0), (CAPTIONS[6], false));
