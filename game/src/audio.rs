@@ -84,7 +84,7 @@ pub fn setup_audio(
     state: Res<UiState>,
     mut audio: ResMut<GameAudio>,
 ) {
-    if config.screenshot_mode() {
+    if config.silent_audio() {
         return;
     }
     let music = synthesize_music();
@@ -121,7 +121,7 @@ pub fn update_audio(
     mut fire_sinks: Query<&mut SpatialAudioSink, With<FireCrackleAudio>>,
     crackle_entities: Query<(Entity, &FireCrackleAudio)>,
 ) {
-    if config.screenshot_mode() {
+    if config.silent_audio() {
         return;
     }
     let effects_volume = state.audio_settings.effective_effects_volume();

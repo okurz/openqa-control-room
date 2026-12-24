@@ -49,6 +49,8 @@ pub struct Args {
     pub post_host: Option<String>,
     #[arg(long)]
     pub screenshot: Option<PathBuf>,
+    #[arg(long)]
+    pub benchmark: Option<f32>,
     #[arg(long, value_enum, default_value_t = ViewKind::Room)]
     pub view: ViewKind,
     #[arg(long)]
@@ -77,6 +79,7 @@ pub struct Config {
     pub step: Option<usize>,
     pub import_paths: Vec<PathBuf>,
     pub screenshot: Option<PathBuf>,
+    pub benchmark_seconds: Option<f32>,
     pub player: String,
     pub persist: bool,
     pub interactive: bool,
@@ -96,6 +99,7 @@ impl Config {
             step: args.step,
             import_paths: args.import.clone(),
             screenshot: args.screenshot.clone(),
+            benchmark_seconds: args.benchmark,
             player,
             persist: !screenshot_mode && !args.demo,
             interactive: !screenshot_mode,
@@ -104,6 +108,10 @@ impl Config {
 
     pub fn screenshot_mode(&self) -> bool {
         self.screenshot.is_some()
+    }
+
+    pub fn silent_audio(&self) -> bool {
+        self.screenshot_mode() || self.benchmark_seconds.is_some()
     }
 }
 
@@ -128,12 +136,14 @@ mod tests {
         assert_eq!(args.module, None);
         assert_eq!(args.step, None);
         assert!(args.import.is_empty());
+        assert_eq!(args.benchmark, None);
         assert_eq!(args.window, (1280, 800));
         assert!(!args.demo);
         let config = Config::from_args(&args, "alice".to_string());
         assert!(config.persist);
         assert!(config.interactive);
         assert!(!config.screenshot_mode());
+        assert!(!config.silent_audio());
     }
 
     #[test]

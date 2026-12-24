@@ -1,5 +1,6 @@
 pub mod assets;
 pub mod audio;
+pub mod benchmark;
 pub mod cli;
 pub mod model;
 pub mod state;

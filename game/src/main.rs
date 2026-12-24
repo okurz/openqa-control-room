@@ -1,8 +1,9 @@
 use bevy::prelude::*;
-use bevy::window::WindowResolution;
+use bevy::window::{PresentMode, WindowResolution};
 use clap::Parser;
 use ocr_game::assets::{Jobs, load_jobs_filtered};
 use ocr_game::audio::{GameAudio, setup_audio, update_audio};
+use ocr_game::benchmark::{BenchmarkState, run_benchmark};
 use ocr_game::cli::{Args, Config};
 use ocr_game::model::{default_player_file, resolve_player};
 use ocr_game::state::{UiState, initialize_state, setup_initial_view, tick_toast};
@@ -27,6 +28,11 @@ fn main() {
             primary_window: Some(Window {
                 title: "openQA Control Room".to_string(),
                 resolution: WindowResolution::new(args.window.0, args.window.1),
+                present_mode: if args.benchmark.is_some() {
+                    PresentMode::AutoNoVsync
+                } else {
+                    PresentMode::AutoVsync
+                },
                 ..default()
             }),
             ..default()
@@ -38,6 +44,7 @@ fn main() {
         .insert_resource(ScreenshotState::default())
         .insert_resource(TaskQueue::default())
         .insert_resource(GameAudio::default())
+        .insert_resource(BenchmarkState::default())
         .add_systems(
             Startup,
             (
@@ -65,6 +72,7 @@ fn main() {
                 mark_window_resize_dirty,
                 tick_toast,
                 rebuild_ui,
+                run_benchmark,
                 drive_screenshot,
             )
                 .chain(),
