@@ -5,6 +5,7 @@ pub mod error;
 pub mod export;
 pub mod judgment;
 pub mod paths;
+pub mod posting;
 pub mod progression;
 pub mod snapshot;
 pub mod taxonomy;
@@ -15,6 +16,7 @@ pub use audio::{
 };
 pub use client::{
     ApiCredentials, HistoryJob, JobSummary, OpenQaClient, PostedComment, request_signature,
+    split_host,
 };
 pub use comment::{
     CONTROL_ROOM_HEADER, CONTROL_ROOM_MARKER, FilteredComments, HiddenComment, JobComment,
@@ -31,6 +33,15 @@ pub use judgment::{
 pub use paths::{
     APP_DIR_NAME, LOCAL_DATA_DIR, default_data_dir, default_data_dir_from, resolve_data_dir,
     resolve_judgments_path,
+};
+pub use posting::{
+    CommentIds, CredentialSource, DEFAULT_POST_INTERVAL_SECONDS, EXAMPLE_POST_COMMENT,
+    OUTBOX_BACKOFF_BASE_SECONDS, OUTBOX_BACKOFF_MAX_SECONDS, OutboxEntry, PendingPost, PostOptions,
+    PostOutbox, PostTransport, Poster, PostingSettings, PostingTools, comments_sidecar_path,
+    credential_source, credential_source_for_host, credential_source_from,
+    default_client_conf_path, default_client_conf_path_from, env_credentials, env_credentials_from,
+    existing_judgment_posts, find_in_path, find_on_path, outbox_backoff_seconds, outbox_path,
+    posting_settings_path, resolve_credentials_from, resolve_transport, unix_now,
 };
 pub use progression::{
     AGREEMENT_NOTE, Achievement, AchievementId, JobComparison, JobContext, LeaderboardRow,

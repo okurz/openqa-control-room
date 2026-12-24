@@ -1,9 +1,8 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+pub use ocr_core::{CommentIds, comments_sidecar_path};
 
 pub fn job_url(host: &str, job_id: u64) -> String {
     format!("{}/tests/{job_id}", host.trim_end_matches('/'))
@@ -69,64 +68,4 @@ pub fn resolve_player(explicit: Option<&str>, file: &Path) -> String {
     }
     let _ = fs::write(file, format!("{name}\n"));
     name
-}
-
-#[derive(Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct CommentIds {
-    #[serde(default)]
-    entries: BTreeMap<String, u64>,
-}
-
-impl CommentIds {
-    fn key(host: &str, player: &str, job_id: u64) -> String {
-        format!("{}|{}|{}", host.trim_end_matches('/'), player, job_id)
-    }
-
-    pub fn get(&self, host: &str, player: &str, job_id: u64) -> Option<u64> {
-        self.entries.get(&Self::key(host, player, job_id)).copied()
-    }
-
-    pub fn set(&mut self, host: &str, player: &str, job_id: u64, comment_id: u64) {
-        self.entries
-            .insert(Self::key(host, player, job_id), comment_id);
-    }
-
-    pub fn jobs_for(&self, host: &str, player: &str) -> std::collections::BTreeSet<u64> {
-        let prefix = format!("{}|{}|", host.trim_end_matches('/'), player);
-        self.entries
-            .keys()
-            .filter_map(|key| key.strip_prefix(&prefix)?.parse::<u64>().ok())
-            .collect()
-    }
-
-    pub fn load(path: &Path) -> Result<Self, String> {
-        match fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text)
-                .map_err(|error| format!("invalid comment id sidecar: {error}")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    pub fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
-        let mut temp_os = path.as_os_str().to_os_string();
-        temp_os.push(".tmp");
-        let temp_path = PathBuf::from(temp_os);
-        fs::write(&temp_path, format!("{text}\n"))?;
-        if let Err(error) = fs::rename(&temp_path, path) {
-            let _ = fs::remove_file(&temp_path);
-            return Err(error);
-        }
-        Ok(())
-    }
-}
-
-pub fn comments_sidecar_path(judgments: &Path) -> PathBuf {
-    let mut value = judgments.as_os_str().to_owned();
-    value.push(".comments.json");
-    PathBuf::from(value)
 }

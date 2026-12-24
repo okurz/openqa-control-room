@@ -28,6 +28,19 @@ impl ApiCredentials {
         }
     }
 
+    pub fn signed_headers(
+        &self,
+        path_query: &str,
+        timestamp: u64,
+    ) -> Result<Vec<(String, String)>, Error> {
+        let signature = request_signature(&self.secret, path_query, timestamp)?;
+        Ok(vec![
+            ("X-API-Key".to_string(), self.key.clone()),
+            ("X-API-Microtime".to_string(), timestamp.to_string()),
+            ("X-API-Hash".to_string(), signature),
+        ])
+    }
+
     pub fn from_client_conf(path: &Path, host: &str) -> Result<Self, Error> {
         let content = match fs::read_to_string(path) {
             Ok(content) => content,
@@ -84,6 +97,28 @@ fn parse_client_conf(content: &str, section: &str) -> Option<(String, String)> {
         (Some(key), Some(secret)) if !key.is_empty() && !secret.is_empty() => Some((key, secret)),
         _ => None,
     }
+}
+
+pub fn split_host(host: &str) -> Result<(String, String), Error> {
+    let trimmed = host.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(Error::InvalidInput("host is empty".to_string()));
+    }
+    let base_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let without_scheme = base_url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or(&base_url);
+    let host_name = without_scheme
+        .split('/')
+        .next()
+        .unwrap_or(without_scheme)
+        .to_string();
+    Ok((base_url, host_name))
 }
 
 pub fn request_signature(secret: &str, path_query: &str, timestamp: u64) -> Result<String, Error> {
@@ -206,24 +241,7 @@ impl OpenQaClient {
     }
 
     pub fn with_rate_limit(host: &str, requests_per_second: f64) -> Result<Self, Error> {
-        let trimmed = host.trim().trim_end_matches('/');
-        if trimmed.is_empty() {
-            return Err(Error::InvalidInput("host is empty".to_string()));
-        }
-        let base_url = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-            trimmed.to_string()
-        } else {
-            format!("https://{trimmed}")
-        };
-        let without_scheme = base_url
-            .split_once("://")
-            .map(|(_, rest)| rest)
-            .unwrap_or(&base_url);
-        let host_name = without_scheme
-            .split('/')
-            .next()
-            .unwrap_or(without_scheme)
-            .to_string();
+        let (base_url, host_name) = split_host(host)?;
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(Duration::from_secs(60)))
             .user_agent(USER_AGENT)
@@ -369,12 +387,7 @@ impl OpenQaClient {
             .duration_since(UNIX_EPOCH)
             .map(|duration| duration.as_secs())
             .unwrap_or(0);
-        let signature = request_signature(&credentials.secret, path_query, timestamp)?;
-        Ok(vec![
-            ("X-API-Key".to_string(), credentials.key.clone()),
-            ("X-API-Microtime".to_string(), timestamp.to_string()),
-            ("X-API-Hash".to_string(), signature),
-        ])
+        credentials.signed_headers(path_query, timestamp)
     }
 
     fn write_comment(&self, method: &str, path_query: &str, text: &str) -> Result<u64, Error> {
