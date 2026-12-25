@@ -20,6 +20,8 @@ pub struct JobProgress {
     pub rating: RatingDraft,
 }
 
+pub const MAX_PROGRESS_ENTRIES: usize = 1024;
+
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgressStore {
     #[serde(default)]
@@ -35,13 +37,37 @@ impl ProgressStore {
         self.entries.get(&Self::key(player, job_id))
     }
 
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
     pub fn insert(&mut self, progress: JobProgress) {
         self.entries
             .insert(Self::key(&progress.player, progress.job_id), progress);
+        self.enforce_limit();
     }
 
     pub fn remove(&mut self, player: &str, job_id: u64) {
         self.entries.remove(&Self::key(player, job_id));
+    }
+
+    pub fn retain_jobs(&mut self, jobs: &BTreeSet<u64>) {
+        self.entries
+            .retain(|_, progress| jobs.contains(&progress.job_id));
+        self.enforce_limit();
+    }
+
+    fn enforce_limit(&mut self) {
+        while self.entries.len() > MAX_PROGRESS_ENTRIES {
+            let Some(key) = self.entries.keys().next().cloned() else {
+                break;
+            };
+            self.entries.remove(&key);
+        }
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {

@@ -64,6 +64,7 @@ fn sample_jobs() -> Jobs {
             steps: vec!["#1 [fail] boom".to_string()],
             timeline,
         }],
+        ..Jobs::default()
     }
 }
 

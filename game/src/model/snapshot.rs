@@ -1,6 +1,6 @@
 use ocr_core::{NeedleArea, Snapshot, StepDetail, TimelineModule};
 
-use super::text::wrap_text;
+use super::text::wrapped_rows;
 
 pub fn fact_rows(snapshot: &Snapshot) -> Vec<(String, String)> {
     let mut rows = vec![
@@ -249,7 +249,7 @@ pub fn log_line_heights(
     lines
         .iter()
         .map(|line| {
-            let rows = wrap_text(line, wrap_chars).len().max(1);
+            let rows = wrapped_rows(line, wrap_chars).max(1);
             rows as f32 * line_height + gap
         })
         .collect()
@@ -403,7 +403,7 @@ pub fn step_entries_scroll_offset(
     let heights: Vec<f32> = entries
         .iter()
         .map(|entry| {
-            let rows = wrap_text(entry, wrap_chars).len().max(1);
+            let rows = wrapped_rows(entry, wrap_chars).max(1);
             rows as f32 * line_height + gap
         })
         .collect();

@@ -705,6 +705,37 @@ fn outbox_enqueues_dedupes_retries_and_persists() {
     let blocked = dir.path().join("blocked");
     fs::create_dir_all(&blocked).unwrap();
     assert!(outbox.save(&blocked).is_err());
+
+    let mut bounded = PostOutbox::default();
+    for job_id in 0..=MAX_OUTBOX_ENTRIES as u64 {
+        bounded.enqueue("https://o3", "alice", job_id, "text", None, 100);
+    }
+    assert_eq!(bounded.entries.len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(bounded.entries[0].job_id, 1);
+    assert_eq!(
+        bounded.entries.last().map(|entry| entry.job_id),
+        Some(MAX_OUTBOX_ENTRIES as u64)
+    );
+    let oversized_path = dir.path().join("oversized-outbox.json");
+    let oversized = PostOutbox {
+        entries: (0..=MAX_OUTBOX_ENTRIES as u64)
+            .map(|job_id| OutboxEntry {
+                host: "https://o3".to_string(),
+                player: "alice".to_string(),
+                job_id,
+                text: "text".to_string(),
+                existing_id: None,
+                attempts: 0,
+                next_attempt_at: 100,
+                last_error: None,
+            })
+            .collect(),
+        last_post_at: None,
+    };
+    oversized.save(&oversized_path).unwrap();
+    let loaded_oversized = PostOutbox::load(&oversized_path).unwrap();
+    assert_eq!(loaded_oversized.entries.len(), MAX_OUTBOX_ENTRIES);
+    assert_eq!(loaded_oversized.entries[0].job_id, 1);
 }
 
 #[test]

@@ -36,12 +36,13 @@ pub use paths::{
 };
 pub use posting::{
     CommentIds, CredentialSource, DEFAULT_POST_INTERVAL_SECONDS, EXAMPLE_POST_COMMENT,
-    OUTBOX_BACKOFF_BASE_SECONDS, OUTBOX_BACKOFF_MAX_SECONDS, OutboxEntry, POSTING_CONSENT_VERSION,
-    PendingPost, PostOptions, PostOutbox, PostTransport, Poster, PostingSettings, PostingTools,
-    comments_sidecar_path, credential_source, credential_source_for_host, credential_source_from,
-    default_client_conf_path, default_client_conf_path_from, env_credentials, env_credentials_from,
-    existing_judgment_posts, find_in_path, find_on_path, outbox_backoff_seconds, outbox_path,
-    posting_settings_path, resolve_credentials_from, resolve_transport, unix_now,
+    MAX_OUTBOX_ENTRIES, OUTBOX_BACKOFF_BASE_SECONDS, OUTBOX_BACKOFF_MAX_SECONDS, OutboxEntry,
+    POSTING_CONSENT_VERSION, PendingPost, PostOptions, PostOutbox, PostTransport, Poster,
+    PostingSettings, PostingTools, comments_sidecar_path, credential_source,
+    credential_source_for_host, credential_source_from, default_client_conf_path,
+    default_client_conf_path_from, env_credentials, env_credentials_from, existing_judgment_posts,
+    find_in_path, find_on_path, outbox_backoff_seconds, outbox_path, posting_settings_path,
+    resolve_credentials_from, resolve_transport, unix_now,
 };
 pub use progression::{
     AGREEMENT_NOTE, Achievement, AchievementId, JobComparison, JobContext, LeaderboardRow,

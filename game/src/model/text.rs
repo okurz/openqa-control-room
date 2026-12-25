@@ -39,6 +39,47 @@ pub fn wrap_text(text: &str, max_chars: usize) -> Vec<String> {
     lines
 }
 
+pub fn wrapped_rows(text: &str, max_chars: usize) -> usize {
+    let limit = max_chars.max(1);
+    let mut count = 0usize;
+    let mut current = String::new();
+    for source in text.split('\n') {
+        current.clear();
+        if source.is_empty() {
+            count += 1;
+            continue;
+        }
+        let mut current_len = 0usize;
+        for ch in source.chars() {
+            if ch == '\r' {
+                continue;
+            }
+            if current_len == limit {
+                if ch == ' ' {
+                    count += 1;
+                    current.clear();
+                    current_len = 0;
+                    continue;
+                }
+                if let Some(split) = current.rfind(' ') {
+                    let tail = current.split_off(split + 1);
+                    count += 1;
+                    current = tail;
+                    current_len = current.chars().count();
+                } else {
+                    count += 1;
+                    current.clear();
+                    current_len = 0;
+                }
+            }
+            current.push(ch);
+            current_len += 1;
+        }
+        count += 1;
+    }
+    count
+}
+
 pub fn cycle_index(current: usize, delta: i32, len: usize) -> usize {
     if len == 0 {
         return 0;
@@ -147,6 +188,20 @@ pub fn log_evidence_mark(file: &str, anchor: u32, focus: u32) -> EvidenceMark {
     }
 }
 
+fn contains_ignore_ascii_case(haystack: &str, needle: &str) -> bool {
+    let haystack = haystack.as_bytes();
+    let needle = needle.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    haystack.windows(needle.len()).any(|window| {
+        window
+            .iter()
+            .zip(needle)
+            .all(|(left, right)| left.eq_ignore_ascii_case(right))
+    })
+}
+
 pub fn find_failure_line(lines: &[String]) -> Option<usize> {
     const STRONG: [&str; 5] = [
         "test died",
@@ -155,20 +210,24 @@ pub fn find_failure_line(lines: &[String]) -> Option<usize> {
         "no candidate needle",
         "died:",
     ];
-    for (index, line) in lines.iter().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        if STRONG.iter().any(|marker| lower.contains(marker)) {
-            return Some(index);
-        }
-    }
     const WEAK: [&str; 5] = ["[error]", "[warn]", "failed", "failure", "timeout"];
+    let mut weak_match = None;
     for (index, line) in lines.iter().enumerate() {
-        let lower = line.to_ascii_lowercase();
-        if WEAK.iter().any(|marker| lower.contains(marker)) {
+        if STRONG
+            .iter()
+            .any(|marker| contains_ignore_ascii_case(line, marker))
+        {
             return Some(index);
         }
+        if weak_match.is_none()
+            && WEAK
+                .iter()
+                .any(|marker| contains_ignore_ascii_case(line, marker))
+        {
+            weak_match = Some(index);
+        }
     }
-    None
+    weak_match
 }
 
 pub fn log_scroll_offset(
@@ -181,7 +240,7 @@ pub fn log_scroll_offset(
 ) -> f32 {
     let mut offset = 0.0;
     for line in lines.iter().take(target.min(lines.len())) {
-        let rows = wrap_text(line, width).len().max(1) as f32;
+        let rows = wrapped_rows(line, width).max(1) as f32;
         offset += rows * line_height + line_padding;
     }
     (offset - lead).max(0.0)

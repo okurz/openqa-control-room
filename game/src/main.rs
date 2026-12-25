@@ -73,26 +73,27 @@ fn main() {
     .add_systems(
         Update,
         (
-            dispatch_requests,
-            poll_tasks,
-            update_player_and_target,
-            trailer_drive,
-            handle_action_keys,
-            update_audio,
-            spawn_outcome_effects,
-            update_world_effects,
-            update_machine_lights,
-            update_dust_motes,
-            update_burst_particles,
-            update_world_labels,
-            scroll_panes,
-            update_drag_overlay,
-            mark_window_resize_dirty,
-            tick_toast,
-            rebuild_ui,
-            trailer_ui_zoom,
-            run_benchmark,
-            drive_screenshot,
+            (
+                dispatch_requests,
+                poll_tasks,
+                update_player_and_target,
+                trailer_drive,
+                handle_action_keys,
+                update_audio,
+                spawn_outcome_effects,
+                update_world_effects,
+                update_machine_lights,
+                update_dust_motes,
+                update_burst_particles,
+                update_world_labels,
+                scroll_panes,
+                update_drag_overlay,
+                mark_window_resize_dirty,
+                tick_toast,
+                load_visible_assets_system,
+            )
+                .chain(),
+            (rebuild_ui, trailer_ui_zoom, run_benchmark, drive_screenshot).chain(),
         )
             .chain(),
     );
@@ -113,8 +114,37 @@ fn main() {
     app.run();
 }
 
-fn setup_initial_view_system(config: Res<Config>, jobs: Res<Jobs>, mut state: ResMut<UiState>) {
+fn setup_initial_view_system(
+    config: Res<Config>,
+    mut jobs: ResMut<Jobs>,
+    mut state: ResMut<UiState>,
+    mut images: ResMut<Assets<Image>>,
+) {
+    if config.screenshot_mode()
+        && !matches!(
+            config.view,
+            ocr_game::cli::ViewKind::Room | ocr_game::cli::ViewKind::Dossier
+        )
+    {
+        let index = config
+            .job
+            .and_then(|job_id| jobs.index_of_job_id(job_id))
+            .unwrap_or(0);
+        jobs.ensure_log(index);
+    }
     setup_initial_view(&config, &jobs, &mut state);
+    jobs.sync_visible_assets(&mut images, &state.overlay);
+}
+
+fn load_visible_assets_system(
+    mut jobs: ResMut<Jobs>,
+    mut images: ResMut<Assets<Image>>,
+    state: Res<UiState>,
+) {
+    if !state.dirty {
+        return;
+    }
+    jobs.sync_visible_assets(&mut images, &state.overlay);
 }
 
 fn load_jobs_system(
@@ -134,8 +164,8 @@ fn load_jobs_system(
         load_jobs_filtered(&config.data_dir, &mut images, filter)
     };
     match loaded {
-        Ok((items, warnings)) => {
-            jobs.items = items;
+        Ok((loaded_jobs, warnings)) => {
+            *jobs = loaded_jobs;
             initialize_state(&config, &jobs, &mut state);
             for warning in warnings {
                 state.status.push(' ');

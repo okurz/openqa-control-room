@@ -13,8 +13,7 @@ use crate::assets::Jobs;
 use crate::cli::Config;
 use crate::fire::{FireVisual, IdleTracker};
 use crate::model::{
-    MachineOutcome, blocked_by_machine, failing_screenshot_index, layout_positions, machine_label,
-    pick_machine,
+    MachineOutcome, blocked_by_machine, layout_positions, machine_label, pick_machine,
 };
 use crate::state::{Overlay, UiState};
 use crate::textures::{
@@ -333,15 +332,11 @@ pub fn setup_world(
     let mesh_shaft = meshes.add(Cuboid::new(1.0, 8.4, 4.6));
     let mesh_side_vent = tangent_mesh(&mut meshes, Cuboid::new(0.18, 0.7, 0.55).into());
 
-    for (index, job) in jobs.items.iter().enumerate() {
+    for index in 0..jobs.items.len() {
         let Some(position) = positions.get(index).copied() else {
             continue;
         };
-        let snapshot = &job.snapshot;
-        let shot_index = failing_screenshot_index(snapshot);
-        let monitor_texture = shot_index
-            .and_then(|shot| job.screenshots.get(shot))
-            .map(|image| image.handle.clone());
+        let monitor_texture = jobs.monitor(index).map(|image| image.handle.clone());
         let monitor = materials.add(monitor_material(monitor_texture));
         let body = look.machine_bodies[index % look.machine_bodies.len()].clone();
 

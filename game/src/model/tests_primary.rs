@@ -120,6 +120,38 @@ fn ui_label_box_centers_above_anchor() {
 }
 
 #[test]
+fn wrapped_rows_matches_wrap_text_for_log_shaping() {
+    for width in [1, 2, 5, 11, 68] {
+        for text in [
+            "",
+            "line one\nline two",
+            "hello world again",
+            "abcdefghij",
+            "a\r\nb",
+            "äöüß",
+            "x",
+            "  leading and trailing  ",
+            "one two three four five six",
+        ] {
+            assert_eq!(wrapped_rows(text, width), wrap_text(text, width).len());
+        }
+    }
+    assert_eq!(
+        find_failure_line(&[
+            "warn first".to_string(),
+            "Test Died here".to_string(),
+            "[error] later".to_string()
+        ]),
+        Some(1)
+    );
+    assert_eq!(
+        find_failure_line(&["[error] first".to_string(), "timeout second".to_string()]),
+        Some(0)
+    );
+    assert_eq!(find_failure_line(&["nothing".to_string()]), None);
+}
+
+#[test]
 fn wrap_text_breaks_words_and_long_tokens() {
     assert_eq!(
         wrap_text("hello world again", 11),

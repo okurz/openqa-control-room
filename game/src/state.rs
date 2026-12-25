@@ -24,6 +24,9 @@ use crate::model::{
 };
 use crate::tasks::{PostFinished, PostRequest, PostResult, TaskQueue};
 
+pub const MAX_IMPORTED_JUDGMENTS: usize = 2048;
+pub const MAX_IMPORT_FILE_BYTES: u64 = 8 * 1024 * 1024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PaneKind {
     Logs,
@@ -668,6 +671,8 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
             warnings.push(format!("Warning: could not read progress state: {error}"));
         }
     }
+    let job_ids: BTreeSet<u64> = jobs.items.iter().map(|job| job.snapshot.job_id).collect();
+    state.progress.retain_jobs(&job_ids);
     let audio_path = audio_settings_path(&config.judgments_path);
     match AudioSettings::load(&audio_path) {
         Ok(settings) => {
@@ -726,10 +731,32 @@ pub fn initialize_state(config: &Config, jobs: &Jobs, state: &mut UiState) {
             ));
             continue;
         }
+        if fs::metadata(import_path)
+            .map(|metadata| metadata.len())
+            .unwrap_or(0)
+            > MAX_IMPORT_FILE_BYTES
+        {
+            warnings.push(format!(
+                "Warning: import file {} exceeds {} bytes; skipped",
+                import_path.display(),
+                MAX_IMPORT_FILE_BYTES
+            ));
+            continue;
+        }
         match load_judgments_lenient(import_path) {
-            Ok((imported, import_warnings)) => {
-                state.imported_judgments.extend(imported);
+            Ok((mut imported, import_warnings)) => {
                 warnings.extend(import_warnings);
+                let remaining =
+                    MAX_IMPORTED_JUDGMENTS.saturating_sub(state.imported_judgments.len());
+                if imported.len() > remaining {
+                    warnings.push(format!(
+                        "Warning: import bounded to {MAX_IMPORTED_JUDGMENTS} judgments; skipped {} from {}",
+                        imported.len() - remaining,
+                        import_path.display()
+                    ));
+                    imported.truncate(remaining);
+                }
+                state.imported_judgments.extend(imported);
             }
             Err(error) => warnings.push(format!(
                 "Warning: could not import {}: {error}",
@@ -898,7 +925,7 @@ pub use posting::{
     apply_post_result, consent_host, effective_auto_host, effective_post_transport, persist_outbox,
     prompt_example_comment, queue_next_auto_post,
 };
-pub use progress::{JobProgress, ProgressStore, progress_sidecar_path};
+pub use progress::{JobProgress, MAX_PROGRESS_ENTRIES, ProgressStore, progress_sidecar_path};
 use session::*;
 
 #[cfg(test)]

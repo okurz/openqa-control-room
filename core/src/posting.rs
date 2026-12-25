@@ -20,6 +20,7 @@ pub const DEFAULT_POST_INTERVAL_SECONDS: u64 = 3;
 pub const POSTING_CONSENT_VERSION: u32 = 1;
 pub const OUTBOX_BACKOFF_BASE_SECONDS: u64 = 15;
 pub const OUTBOX_BACKOFF_MAX_SECONDS: u64 = 900;
+pub const MAX_OUTBOX_ENTRIES: usize = 256;
 pub const EXAMPLE_POST_COMMENT: &str = "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification agree · BISECT right · Restart wrong · reasons grounded\n- definitions: 2 · note: none\n\nflag:verbatim";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,6 +616,14 @@ impl PostOutbox {
         } else {
             self.entries.push(entry);
         }
+        self.enforce_limit();
+    }
+
+    fn enforce_limit(&mut self) {
+        if self.entries.len() > MAX_OUTBOX_ENTRIES {
+            let excess = self.entries.len() - MAX_OUTBOX_ENTRIES;
+            self.entries.drain(..excess);
+        }
     }
 
     pub fn contains(&self, host: &str, player: &str, job_id: u64) -> bool {
@@ -668,7 +677,9 @@ impl PostOutbox {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        load_json_or_default(path, "posting outbox")
+        let mut outbox: Self = load_json_or_default(path, "posting outbox")?;
+        outbox.enforce_limit();
+        Ok(outbox)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {
