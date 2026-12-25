@@ -25,6 +25,7 @@ fn posting_requires_post_host_and_explicit_confirmation() {
     let no_host = Config::from_args(&args, "alice".to_string());
     let mut state = state_with_inspect();
     finish_judging(&jobs, &no_host, &mut state, &tasks);
+    dismiss_auto_post_prompt(&jobs, &no_host, &mut state, &tasks);
     handle_action(UiAction::RequestPost, &jobs, &no_host, &mut state, &tasks);
     assert!(
         !judge(&state)
@@ -204,6 +205,7 @@ fn revealed_progress_persists_and_resumes_rating() {
         &mut restarted,
         &tasks,
     );
+    dismiss_auto_post_prompt(&jobs, &config, &mut restarted, &tasks);
     assert!(judge(&restarted).complete.is_some());
     assert!(
         ProgressStore::load(&progress_path)
@@ -1031,7 +1033,10 @@ fn consent_settings_persist_toggle_and_require_consent_record() {
         &mut state,
         &tasks,
     );
-    assert!(matches!(state.overlay, Overlay::PostSettings));
+    assert!(matches!(
+        state.overlay,
+        Overlay::PostSettings { prompt: false }
+    ));
     handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
     assert!(matches!(state.overlay, Overlay::None));
     handle_action(
@@ -1178,6 +1183,335 @@ fn demo_benchmark_and_skip_modes_never_post() {
     handle_action(UiAction::Skip, &jobs, &auto_config, &mut skip_state, &tasks);
     assert!(skip_state.pending_post.is_none());
     assert!(skip_state.outbox.entries.is_empty());
+}
+
+#[test]
+fn auto_post_prompt_appears_after_first_judgment_and_skips_special_modes() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut state);
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    assert!(matches!(
+        state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
+    let expected = match state.post_settings_return.as_deref() {
+        Some(Overlay::Judge(judge)) => judge.complete.as_ref().expect("complete").comment.clone(),
+        _ => panic!("expected completed judge behind prompt"),
+    };
+    assert_eq!(prompt_example_comment(&config, &state), expected);
+    assert!(state.pending_post.is_none());
+    assert!(state.outbox.entries.is_empty());
+    assert!(
+        !state
+            .posting_settings
+            .prompt_answered("https://example.test")
+    );
+    handle_action(UiAction::CloseOverlay, &jobs, &config, &mut state, &tasks);
+    assert!(matches!(state.overlay, Overlay::Judge(_)));
+    assert!(judge(&state).complete.is_some());
+    assert!(
+        !state
+            .posting_settings
+            .prompt_answered("https://example.test")
+    );
+    assert!(!posting_settings_path(&path).exists());
+
+    let again_path = dir.path().join("again.jsonl");
+    let again_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        again_path.to_str().unwrap_or("again.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+    ])
+    .expect("args");
+    let again_config = Config::from_args(&again_args, "alice".to_string());
+    let mut again_state = state_with_inspect();
+    initialize_state(&again_config, &jobs, &mut again_state);
+    finish_judging(&jobs, &again_config, &mut again_state, &tasks);
+    assert!(matches!(
+        again_state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
+
+    let auto_path = dir.path().join("auto.jsonl");
+    let auto_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        auto_path.to_str().unwrap_or("auto.jsonl"),
+        "--player",
+        "alice",
+        "--auto-post",
+        "http://localhost:9999",
+    ])
+    .expect("args");
+    let auto_config = Config::from_args(&auto_args, "alice".to_string());
+    let mut auto_state = state_with_inspect();
+    initialize_state(&auto_config, &jobs, &mut auto_state);
+    finish_judging(&jobs, &auto_config, &mut auto_state, &tasks);
+    assert!(matches!(auto_state.overlay, Overlay::Judge(_)));
+    assert!(auto_state.pending_post.is_some());
+    assert_eq!(auto_state.outbox.entries.len(), 1);
+
+    let demo_path = dir.path().join("demo.jsonl");
+    let demo_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        demo_path.to_str().unwrap_or("demo.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+        "--demo",
+    ])
+    .expect("args");
+    let demo = Config::from_args(&demo_args, "alice".to_string());
+    let mut demo_state = state_with_inspect();
+    initialize_state(&demo, &jobs, &mut demo_state);
+    finish_judging(&jobs, &demo, &mut demo_state, &tasks);
+    assert!(matches!(demo_state.overlay, Overlay::Judge(_)));
+    assert!(demo_state.pending_post.is_none());
+    assert!(demo_state.outbox.entries.is_empty());
+
+    let bench_path = dir.path().join("bench.jsonl");
+    let bench_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        bench_path.to_str().unwrap_or("bench.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+        "--benchmark",
+        "0.5",
+    ])
+    .expect("args");
+    let benchmark = Config::from_args(&bench_args, "alice".to_string());
+    let mut bench_state = state_with_inspect();
+    initialize_state(&benchmark, &jobs, &mut bench_state);
+    finish_judging(&jobs, &benchmark, &mut bench_state, &tasks);
+    assert!(matches!(bench_state.overlay, Overlay::Judge(_)));
+    assert!(bench_state.pending_post.is_none());
+    assert!(bench_state.outbox.entries.is_empty());
+
+    let shot_path = dir.path().join("shot.png");
+    let shot_judgments = dir.path().join("shot.jsonl");
+    let shot_args = Args::try_parse_from([
+        "control-room-game",
+        "--screenshot",
+        shot_path.to_str().unwrap_or("shot.png"),
+        "--view",
+        "complete",
+        "--job",
+        "42",
+        "--judgments",
+        shot_judgments.to_str().unwrap_or("shot.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+    ])
+    .expect("args");
+    let shot_config = Config::from_args(&shot_args, "alice".to_string());
+    assert!(!shot_config.posting_allowed());
+    let mut shot_state = UiState::default();
+    initialize_state(&shot_config, &jobs, &mut shot_state);
+    setup_initial_view(&shot_config, &jobs, &mut shot_state);
+    assert!(matches!(shot_state.overlay, Overlay::Judge(_)));
+    assert!(judge(&shot_state).complete.is_some());
+    assert!(shot_state.pending_post.is_none());
+    assert!(!shot_path.exists());
+}
+
+#[test]
+fn auto_post_prompt_yes_enables_and_queues_first_judgment_once() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut state);
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    let expected = match state.post_settings_return.as_deref() {
+        Some(Overlay::Judge(judge)) => judge.complete.as_ref().expect("complete").comment.clone(),
+        _ => panic!("expected completed judge behind prompt"),
+    };
+    assert!(matches!(
+        state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
+    assert!(state.outbox.entries.is_empty());
+    handle_action(UiAction::EnableAutoPost, &jobs, &config, &mut state, &tasks);
+    assert!(matches!(state.overlay, Overlay::Judge(_)));
+    assert!(state.posting_settings.enabled);
+    assert_eq!(
+        state.posting_settings.prompt_host.as_deref(),
+        Some("https://example.test")
+    );
+    assert_eq!(state.posting_settings.prompt_answer, Some(true));
+    assert!(
+        state
+            .posting_settings
+            .prompt_answered("https://example.test")
+    );
+    assert_eq!(
+        effective_auto_host(&config, &state).as_deref(),
+        Some("https://example.test")
+    );
+    let saved = PostingSettings::load(&posting_settings_path(&path)).expect("settings");
+    assert!(saved.enabled);
+    assert_eq!(saved.prompt_answer, Some(true));
+    assert_eq!(saved.prompt_host.as_deref(), Some("https://example.test"));
+    assert_eq!(state.outbox.entries.len(), 1);
+    assert_eq!(state.outbox.entries[0].job_id, 42);
+    assert_eq!(state.outbox.entries[0].text, expected);
+    let request = state.pending_post.as_ref().expect("queued post");
+    assert_eq!(request.job_id, 42);
+    assert_eq!(request.text, expected);
+    assert_eq!(request.host, "https://example.test");
+    assert!(state.post_in_flight);
+    assert!(state.status.contains("Auto-post queued"));
+
+    let mut reloaded = UiState::default();
+    initialize_state(&config, &jobs, &mut reloaded);
+    assert!(
+        reloaded
+            .posting_settings
+            .prompt_answered("https://example.test")
+    );
+    assert_eq!(
+        effective_auto_host(&config, &reloaded).as_deref(),
+        Some("https://example.test")
+    );
+}
+
+#[test]
+fn auto_post_prompt_no_persists_and_host_or_version_change_asks_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let jobs = sample_jobs();
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://example.test",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut state);
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    assert!(matches!(
+        state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
+    handle_action(
+        UiAction::DisableAutoPost,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert!(matches!(state.overlay, Overlay::Judge(_)));
+    assert!(!state.posting_settings.enabled);
+    assert_eq!(state.posting_settings.prompt_answer, Some(false));
+    assert_eq!(
+        state.posting_settings.prompt_host.as_deref(),
+        Some("https://example.test")
+    );
+    assert!(
+        state
+            .posting_settings
+            .prompt_answered("https://example.test")
+    );
+    assert_eq!(effective_auto_host(&config, &state), None);
+    assert!(state.pending_post.is_none());
+    assert!(state.outbox.entries.is_empty());
+    assert!(state.status.contains("won't ask again"));
+    let saved = PostingSettings::load(&posting_settings_path(&path)).expect("settings");
+    assert!(!saved.enabled);
+    assert_eq!(saved.prompt_answer, Some(false));
+
+    let mut next_state = state_with_inspect();
+    initialize_state(&config, &jobs, &mut next_state);
+    next_state.outcomes = vec![MachineOutcome::Fire];
+    next_state.cases_left = 1;
+    finish_judging(&jobs, &config, &mut next_state, &tasks);
+    assert!(matches!(next_state.overlay, Overlay::Judge(_)));
+    assert!(judge(&next_state).complete.is_some());
+
+    let other_args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://other.test",
+    ])
+    .expect("args");
+    let other_config = Config::from_args(&other_args, "alice".to_string());
+    let mut other_state = state_with_inspect();
+    initialize_state(&other_config, &jobs, &mut other_state);
+    other_state.outcomes = vec![MachineOutcome::Fire];
+    other_state.cases_left = 1;
+    finish_judging(&jobs, &other_config, &mut other_state, &tasks);
+    assert!(matches!(
+        other_state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
+    assert!(
+        !other_state
+            .posting_settings
+            .prompt_answered("https://other.test")
+    );
+
+    fs::write(
+        posting_settings_path(&path),
+        r#"{"enabled":false,"host":"https://other.test","consented_host":"https://other.test","consent_version":0,"prompt_host":"https://other.test","prompt_answer":false}"#,
+    )
+    .expect("write settings");
+    let mut version_state = state_with_inspect();
+    initialize_state(&other_config, &jobs, &mut version_state);
+    version_state.outcomes = vec![MachineOutcome::Fire];
+    version_state.cases_left = 1;
+    finish_judging(&jobs, &other_config, &mut version_state, &tasks);
+    assert!(matches!(
+        version_state.overlay,
+        Overlay::PostSettings { prompt: true }
+    ));
 }
 
 #[test]

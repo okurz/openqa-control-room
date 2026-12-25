@@ -398,12 +398,12 @@ pub(super) fn build_complete_panel(
                     78,
                 );
             } else if !can_post {
-                let message = if config.post_host.is_none() {
-                    "Posting disabled: start with --post-host HOST to enable."
+                let message = if !config.posting_allowed() {
+                    "Posting disabled in demo, screenshot, record or benchmark mode."
                 } else {
-                    "Posting disabled in demo/screenshot mode."
+                    "Manual posting needs --post-host HOST; auto-post is offered after your first judgment or in the dossier [A]."
                 };
-                spawn_label(panel, assets, message, 12.5, TEXT_DIM);
+                spawn_wrapped(panel, assets, message, 12.5, TEXT_DIM, 78);
             }
         });
 }

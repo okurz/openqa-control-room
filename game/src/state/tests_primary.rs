@@ -314,7 +314,14 @@ fn screenshot_view_setup_covers_all_view_kinds_without_writing() {
     let path = dir.path().join("judgments.jsonl");
     let jobs = sample_jobs();
     for view in [
-        "room", "inspect", "question", "reveal", "complete", "marked", "needle",
+        "room",
+        "inspect",
+        "question",
+        "reveal",
+        "complete",
+        "marked",
+        "needle",
+        "auto-post-prompt",
     ] {
         let args = Args::try_parse_from([
             "control-room-game",
@@ -358,6 +365,17 @@ fn screenshot_view_setup_covers_all_view_kinds_without_writing() {
                 let judge = judge(&state);
                 assert_eq!(*judge.session.phase(), Phase::Rating);
                 assert!(judge.revealed.is_some());
+            }
+            "auto-post-prompt" => {
+                assert!(matches!(
+                    state.overlay,
+                    Overlay::PostSettings { prompt: true }
+                ));
+                let Some(Overlay::Judge(judge)) = state.post_settings_return.as_deref() else {
+                    panic!("expected completed judge behind prompt");
+                };
+                let complete = judge.complete.as_ref().expect("complete");
+                assert_eq!(prompt_example_comment(&config, &state), complete.comment);
             }
             _ => {
                 let judge = judge(&state);
@@ -437,6 +455,7 @@ fn send_actions_use_confirmation_existing_id_and_fallbacks() {
     handle_action(UiAction::ToggleRestart, &jobs, &config, &mut state, &tasks);
     handle_action(UiAction::CycleReasons, &jobs, &config, &mut state, &tasks);
     handle_action(UiAction::SubmitRating, &jobs, &config, &mut state, &tasks);
+    dismiss_auto_post_prompt(&jobs, &config, &mut state, &tasks);
     assert!(path.exists());
     let comment = judge(&state)
         .complete

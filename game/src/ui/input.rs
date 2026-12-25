@@ -94,7 +94,7 @@ pub fn scroll_panes(
                     state.dirty = true;
                 }
             }
-            Overlay::None | Overlay::Dossier | Overlay::PostSettings => {}
+            Overlay::None | Overlay::Dossier | Overlay::PostSettings { .. } => {}
         }
     }
 }
@@ -139,7 +139,7 @@ pub fn handle_action_keys(
         return;
     }
     let mut actions: Vec<UiAction> = Vec::new();
-    if keys.just_pressed(KeyCode::Tab) && !matches!(state.overlay, Overlay::PostSettings) {
+    if keys.just_pressed(KeyCode::Tab) && !matches!(state.overlay, Overlay::PostSettings { .. }) {
         actions.push(UiAction::ToggleDossier);
     }
     if keys.just_pressed(KeyCode::KeyM) {
@@ -339,7 +339,18 @@ pub fn handle_action_keys(
                 actions.push(UiAction::OpenPostSettings);
             }
         }
-        Overlay::PostSettings => {
+        Overlay::PostSettings { prompt: true } => {
+            if keys.just_pressed(KeyCode::Escape) {
+                actions.push(UiAction::CloseOverlay);
+            }
+            if keys.any_just_pressed([KeyCode::Enter, KeyCode::KeyY]) {
+                actions.push(UiAction::EnableAutoPost);
+            }
+            if keys.just_pressed(KeyCode::KeyN) {
+                actions.push(UiAction::DisableAutoPost);
+            }
+        }
+        Overlay::PostSettings { prompt: false } => {
             if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyA, KeyCode::Tab]) {
                 actions.push(UiAction::CloseOverlay);
             }

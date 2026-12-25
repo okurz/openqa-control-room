@@ -109,6 +109,17 @@ pub(super) fn judge(state: &UiState) -> &JudgeState {
     }
 }
 
+pub(super) fn dismiss_auto_post_prompt(
+    jobs: &Jobs,
+    config: &Config,
+    state: &mut UiState,
+    tasks: &TaskQueue,
+) {
+    if matches!(state.overlay, Overlay::PostSettings { prompt: true }) {
+        handle_action(UiAction::DisableAutoPost, jobs, config, state, tasks);
+    }
+}
+
 pub(super) fn finish_judging(jobs: &Jobs, config: &Config, state: &mut UiState, tasks: &TaskQueue) {
     handle_action(UiAction::StartJudging, jobs, config, state, tasks);
     for _ in 0..3 {

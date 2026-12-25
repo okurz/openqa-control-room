@@ -127,7 +127,9 @@ pub enum Overlay {
     Inspect(InspectState),
     Judge(JudgeState),
     Dossier,
-    PostSettings,
+    PostSettings {
+        prompt: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -825,7 +827,7 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
             });
             state.overlay = Overlay::Judge(judge);
         }
-        ViewKind::Reveal | ViewKind::Complete => {
+        ViewKind::Reveal | ViewKind::Complete | ViewKind::AutoPostPrompt => {
             let mut session = new_session(config, job_data);
             let (log_file, start_line, end_line) = match job_data.log_sources.first() {
                 Some(source) => {
@@ -848,7 +850,7 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
             let revealed = session.reveal().ok().cloned();
             let mut judge = JudgeState::new(job, session, screenshot, show_needle, 0, module, step);
             judge.revealed = revealed;
-            if config.view == ViewKind::Complete {
+            if matches!(config.view, ViewKind::Complete | ViewKind::AutoPostPrompt) {
                 let agrees = judge.session.cause_matches_llm() == Some(true);
                 let cause = if agrees {
                     CauseChoice::AgreeWithLlm
@@ -874,7 +876,12 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
                     });
                 }
             }
-            state.overlay = Overlay::Judge(judge);
+            if config.view == ViewKind::AutoPostPrompt {
+                state.post_settings_return = Some(Box::new(Overlay::Judge(judge)));
+                state.overlay = Overlay::PostSettings { prompt: true };
+            } else {
+                state.overlay = Overlay::Judge(judge);
+            }
         }
     }
 }
@@ -889,7 +896,7 @@ use actions::*;
 use posting::*;
 pub use posting::{
     apply_post_result, consent_host, effective_auto_host, effective_post_transport, persist_outbox,
-    queue_next_auto_post,
+    prompt_example_comment, queue_next_auto_post,
 };
 pub use progress::{JobProgress, ProgressStore, progress_sidecar_path};
 use session::*;

@@ -19,6 +19,7 @@ pub enum ViewKind {
     Marked,
     Needle,
     Dossier,
+    AutoPostPrompt,
 }
 
 pub fn parse_window_size(input: &str) -> Result<(u32, u32), String> {
@@ -75,7 +76,7 @@ pub struct Args {
     pub post_host: Option<String>,
     #[arg(
         long = "auto-post",
-        help = "Automatically post each newly completed judgment to this host"
+        help = "Automatically post each newly completed judgment to this host and skip the first-judgment prompt"
     )]
     pub auto_post: Option<String>,
     #[arg(long, value_parser = parse_transport)]

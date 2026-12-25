@@ -120,10 +120,10 @@ Game options:
 - `--player NAME`: override the pseudonym.
 - `--host HOST`: openQA host for job URLs (default `https://openqa.opensuse.org`).
 - `--post-host HOST`: allow manual posting (`P` plus confirmation) of judgments as job comments to this host only.
-- `--auto-post HOST`: explicitly opt in to automatic posting of each newly completed judgment to this host for this run. Off by default. Existing judgments are not posted; use `control-room post` for those.
+- `--auto-post HOST`: explicitly opt in to automatic posting of each newly completed judgment to this host for this run and skip the first-judgment prompt. Off by default. Existing judgments are not posted; use `control-room post` for those.
 - `--transport curl|openqa-cli|builtin`: posting transport (default: use `openqa-cli` when installed on `PATH`, otherwise the built-in signed HTTPS client). See [Send to openQA](#send-to-openqa-opt-in).
 - `--demo`: play without writing judgments or posting.
-- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle|dossier] [--job ID] [--module NAME] [--step N]`:
+- `--screenshot PATH [--view room|inspect|question|reveal|complete|marked|needle|dossier|auto-post-prompt] [--job ID] [--module NAME] [--step N]`:
   render one view for a few frames, save a PNG and exit without writing
   judgments or posting. Audio is silent in screenshot mode.
 - `--window WIDTHxHEIGHT`: window size, default `1280x800`.
@@ -233,18 +233,29 @@ Manual posting is available only when started with `--post-host HOST`. `P`
 asks for confirmation, `Y`/Enter posts and `Esc` cancels. Only that host is
 contacted, on a background thread.
 
-Automatic posting is enabled only in one of two ways:
+After the first completed judgment in an interactive persistent run, the game
+asks once: "Post your judgments to openQA automatically?" The prompt shows
+the target host, account/key source, transport, what is sent (one comment per
+player and job, updated in place, with `flag:verbatim`, nothing else uploaded)
+and the exact first judgment comment. `Y`/Enter or "Yes, enable and remember"
+enables auto posting, remembers the answer, and queues that first judgment;
+`N` or "No, don't ask again" persists the decline for that host; `Esc` or "Not
+now" closes the prompt without remembering, so the next judgment asks again.
+The answer persists in `<judgments>.posting.json` together with the host and
+consent version; changing host or consent version asks again, and old sidecars
+without the prompt fields still load. The prompt never appears in demo,
+screenshot, record or benchmark runs, and `--auto-post HOST` skips it.
 
+Automatic posting can also be changed later at any time:
+
+- Press `A` in the dossier (or on a completed judgment) and use the auto-post
+  settings screen. Consent shows the same host, account/key source, transport,
+  what is sent and exact example comment text before enabling. `D` or
+  `Disable auto-post` switches it off again; an unconsented or mismatched
+  settings file is ignored.
 - Start the game with `--auto-post HOST` for that run. This explicit flag
-  enables auto posting immediately for newly completed judgments.
-- Open the in-game auto-post settings (`Tab` to the dossier, then `A` or the
-  `Auto-post` chip, or `A` on a completed judgment) and press `Consent and
-enable auto-post` (`Y`/Enter). This one-time consent screen shows the target
-  host, the account/key source, the transport, what is sent, and the exact
-  example comment text before enabling. The choice persists in
-  `<judgments>.posting.json` together with the consented host and consent
-  version. `D` or `Disable auto-post` switches it off again; an unconsented or
-  mismatched settings file is ignored.
+  enables auto posting immediately for newly completed judgments and skips
+  the prompt.
 
 Snapshots, imported judgment files and shipped data never enable automatic
 posting; retries only come from the persistent outbox
@@ -356,9 +367,10 @@ Sent only on request:
   clipboard is local.
 - Manual posting: requires `--post-host HOST` at startup plus `P` and
   `Y`/Enter confirmation, and only the configured host is contacted.
-- Automatic posting: off by default; enabled only by `--auto-post HOST` or
-  after the in-game consent screen (saved in `<judgments>.posting.json`), and
-  switchable off at any time. Each newly completed judgment's rendered comment
+- Automatic posting: off by default; offered once after the first completed
+  judgment (answer remembered in `<judgments>.posting.json`), enabled by
+  `--auto-post HOST` or in the in-game consent screen, and switchable off at
+  any time. Each newly completed judgment's rendered comment
   (cause, evidence, product defect, severity, LLM rating, definitions version,
   and sanitized note) is sent to the consented host; the outbox retries
   offline failures without posting successful entries twice. Job snapshots,

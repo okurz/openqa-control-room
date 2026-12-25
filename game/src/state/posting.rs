@@ -1,6 +1,7 @@
 use super::*;
 use ocr_core::{
-    DEFAULT_POST_INTERVAL_SECONDS, PostTransport, PostingTools, resolve_transport, unix_now,
+    DEFAULT_POST_INTERVAL_SECONDS, EXAMPLE_POST_COMMENT, PostTransport, PostingTools,
+    resolve_transport, unix_now,
 };
 
 pub(super) fn copy_and_open(config: &Config, state: &mut UiState) {
@@ -42,6 +43,22 @@ pub fn effective_post_transport(config: &Config, state: &UiState) -> PostTranspo
         config.transport.or(state.posting_settings.transport),
         &PostingTools::detect(),
     )
+}
+
+pub fn prompt_example_comment(config: &Config, state: &UiState) -> String {
+    if let Some(Overlay::Judge(judge)) = state.post_settings_return.as_deref()
+        && let Some(complete) = &judge.complete
+    {
+        return complete.comment.clone();
+    }
+    state
+        .local_judgments
+        .iter()
+        .rev()
+        .find(|judgment| judgment.player == config.player)
+        .or_else(|| state.local_judgments.last())
+        .map(render_judgment_comment)
+        .unwrap_or_else(|| EXAMPLE_POST_COMMENT.to_string())
 }
 
 pub fn consent_host(config: &Config, state: &UiState) -> String {
@@ -104,7 +121,7 @@ pub(super) fn open_post_settings(config: &Config, state: &mut UiState) {
     }
     let previous = std::mem::take(&mut state.overlay);
     state.post_settings_return = Some(Box::new(previous));
-    state.overlay = Overlay::PostSettings;
+    state.overlay = Overlay::PostSettings { prompt: false };
     state.dirty = true;
 }
 
@@ -124,6 +141,18 @@ pub(super) fn enable_auto_post(config: &Config, state: &mut UiState) {
         state.dirty = true;
         return;
     }
+    let prompt = matches!(state.overlay, Overlay::PostSettings { prompt: true });
+    let queued_context = if prompt {
+        match state.post_settings_return.as_deref() {
+            Some(Overlay::Judge(judge)) => judge
+                .complete
+                .as_ref()
+                .map(|complete| (complete.judgment.clone(), complete.comment.clone())),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let host = consent_host(config, state);
     state.auto_post_session_off = false;
     state.posting_settings.enable(&host, config.transport);
@@ -132,12 +161,45 @@ pub(super) fn enable_auto_post(config: &Config, state: &mut UiState) {
             "Auto-post enabled for {host}. Each completed judgment posts after submit; switch off in Auto-post settings [A]."
         );
     }
+    if prompt {
+        if let Some((judgment, comment)) = queued_context {
+            let target_host = effective_auto_host(config, state).unwrap_or_else(|| host.clone());
+            let already_queued =
+                state
+                    .outbox
+                    .contains(&target_host, &judgment.player, judgment.job_id)
+                    || state.pending_post.as_ref().is_some_and(|post| {
+                        post.host.trim().trim_end_matches('/') == target_host
+                            && post.player == judgment.player
+                            && post.job_id == judgment.job_id
+                    });
+            if !already_queued {
+                enqueue_auto_post(config, state, &judgment, &comment, unix_now());
+            }
+        }
+        close_post_settings(state);
+    }
     state.dirty = true;
 }
 
 pub(super) fn disable_auto_post(config: &Config, state: &mut UiState) {
+    if matches!(state.overlay, Overlay::PostSettings { prompt: true }) {
+        let host = consent_host(config, state);
+        state.posting_settings.disable();
+        state.posting_settings.record_prompt_answer(&host, false);
+        if persist_posting_settings(config, state) {
+            state.status = format!(
+                "Auto-post off; won't ask again for {host}. Press A in the dossier to change later."
+            );
+        }
+        close_post_settings(state);
+        state.dirty = true;
+        return;
+    }
+    let host = consent_host(config, state);
     state.auto_post_session_off = true;
     state.posting_settings.disable();
+    state.posting_settings.record_prompt_answer(&host, false);
     if persist_posting_settings(config, state) {
         state.status = "Auto-post disabled; queued comments will not be sent.".to_string();
     }
@@ -196,6 +258,31 @@ pub(super) fn confirm_post(config: &Config, state: &mut UiState) {
     });
     state.post_in_flight = true;
     state.status = format!("Posting comment to {host}...");
+    state.dirty = true;
+}
+
+fn maybe_show_auto_post_prompt(config: &Config, state: &mut UiState) {
+    if !config.posting_allowed() || !config.persist {
+        return;
+    }
+    if config
+        .auto_post_host
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|host| !host.is_empty())
+    {
+        return;
+    }
+    if effective_auto_host(config, state).is_some() {
+        return;
+    }
+    let host = consent_host(config, state);
+    if host.trim().is_empty() || state.posting_settings.prompt_answered(&host) {
+        return;
+    }
+    let previous = std::mem::take(&mut state.overlay);
+    state.post_settings_return = Some(Box::new(previous));
+    state.overlay = Overlay::PostSettings { prompt: true };
     state.dirty = true;
 }
 
@@ -441,5 +528,6 @@ pub(super) fn submit_rating(config: &Config, state: &mut UiState) {
             send_confirm: false,
         });
     }
+    maybe_show_auto_post_prompt(config, state);
     state.dirty = true;
 }

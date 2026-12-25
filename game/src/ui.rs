@@ -20,7 +20,7 @@ use crate::model::{
 };
 use crate::state::{
     InspectState, JudgeState, Overlay, PaneKind, UiAction, UiState, consent_host,
-    effective_auto_host, effective_post_transport, handle_action,
+    effective_auto_host, effective_post_transport, handle_action, prompt_example_comment,
 };
 use crate::tasks::{TaskQueue, ensure_post_available};
 
@@ -262,8 +262,8 @@ pub fn rebuild_ui(
             Overlay::Dossier => {
                 build_dossier(parent, &assets, &config, &state);
             }
-            Overlay::PostSettings => {
-                build_post_settings(parent, &assets, &config, &state);
+            Overlay::PostSettings { prompt } => {
+                build_post_settings(parent, &assets, &config, &state, *prompt);
             }
             Overlay::None => {
                 let toast = if state.toast_seconds > 0.0 {
