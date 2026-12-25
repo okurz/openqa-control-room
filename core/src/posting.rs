@@ -17,6 +17,7 @@ use crate::error::Error;
 use crate::judgment::Judgment;
 
 pub const DEFAULT_POST_INTERVAL_SECONDS: u64 = 3;
+pub const POSTING_CONSENT_VERSION: u32 = 1;
 pub const OUTBOX_BACKOFF_BASE_SECONDS: u64 = 15;
 pub const OUTBOX_BACKOFF_MAX_SECONDS: u64 = 900;
 pub const EXAMPLE_POST_COMMENT: &str = "**Control Room judgment** v1\n\n- cause: test · evidence: decisive · product defect: no · severity: non-critical\n- llm: classification agree · BISECT right · Restart wrong · reasons grounded\n- definitions: 2 · note: none\n\nflag:verbatim";
@@ -503,11 +504,19 @@ pub struct PostingSettings {
     pub consented_host: Option<String>,
     #[serde(default)]
     pub consent_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_answer: Option<bool>,
+}
+
+fn normalized_host(host: &str) -> String {
+    host.trim().trim_end_matches('/').to_string()
 }
 
 impl PostingSettings {
     pub fn effective_enabled_host(&self) -> Option<&str> {
-        if !self.enabled || self.consent_version != 1 {
+        if !self.enabled || self.consent_version != POSTING_CONSENT_VERSION {
             return None;
         }
         let host = self.host.as_deref()?.trim();
@@ -519,12 +528,25 @@ impl PostingSettings {
         }
     }
 
+    pub fn prompt_answered(&self, host: &str) -> bool {
+        let host = normalized_host(host);
+        self.prompt_answer.is_some()
+            && self.consent_version == POSTING_CONSENT_VERSION
+            && self.prompt_host.as_deref().map(normalized_host).as_deref() == Some(host.as_str())
+    }
+
+    pub fn record_prompt_answer(&mut self, host: &str, enabled: bool) {
+        self.prompt_host = Some(normalized_host(host));
+        self.prompt_answer = Some(enabled);
+        self.consent_version = POSTING_CONSENT_VERSION;
+    }
+
     pub fn enable(&mut self, host: &str, transport: Option<PostTransport>) {
-        let host = host.trim().trim_end_matches('/').to_string();
+        let host = normalized_host(host);
         self.enabled = true;
         self.host = Some(host.clone());
-        self.consented_host = Some(host);
-        self.consent_version = 1;
+        self.consented_host = Some(host.clone());
+        self.record_prompt_answer(&host, true);
         self.transport = transport;
     }
 

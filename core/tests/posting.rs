@@ -575,13 +575,44 @@ fn posting_settings_require_consent_and_roundtrip() {
     assert_eq!(settings.effective_enabled_host(), None);
 
     let mut settings = PostingSettings::default();
+    assert!(!settings.prompt_answered("https://o3"));
+    settings.record_prompt_answer("https://o3/", false);
+    assert_eq!(settings.prompt_host.as_deref(), Some("https://o3"));
+    assert_eq!(settings.prompt_answer, Some(false));
+    assert_eq!(settings.consent_version, POSTING_CONSENT_VERSION);
+    assert!(settings.prompt_answered("https://o3"));
+    assert!(!settings.prompt_answered("https://other"));
+    settings.consent_version = 0;
+    assert!(!settings.prompt_answered("https://o3"));
+    settings.consent_version = POSTING_CONSENT_VERSION;
+    assert!(settings.prompt_answered("https://o3/"));
+    settings.prompt_answer = None;
+    assert!(!settings.prompt_answered("https://o3"));
+    settings.record_prompt_answer("https://o3", false);
+
+    let legacy_path = dir.path().join("legacy-posting.json");
+    fs::write(
+        &legacy_path,
+        r#"{"enabled":true,"host":"https://o3","consented_host":"https://o3","consent_version":1,"transport":"curl"}"#,
+    )
+    .unwrap();
+    let legacy = PostingSettings::load(&legacy_path).unwrap();
+    assert_eq!(legacy.effective_enabled_host(), Some("https://o3"));
+    assert_eq!(legacy.prompt_host, None);
+    assert_eq!(legacy.prompt_answer, None);
+    assert!(!legacy.prompt_answered("https://o3"));
+
+    let mut settings = PostingSettings::default();
     settings.enable("https://o3/", Some(PostTransport::Curl));
     assert_eq!(settings.effective_enabled_host(), Some("https://o3"));
     assert_eq!(settings.transport, Some(PostTransport::Curl));
+    assert_eq!(settings.prompt_answer, Some(true));
+    assert!(settings.prompt_answered("https://o3"));
     settings.save(&path).unwrap();
     assert_eq!(PostingSettings::load(&path).unwrap(), settings);
     settings.disable();
     assert_eq!(settings.effective_enabled_host(), None);
+    assert!(settings.prompt_answered("https://o3"));
     settings.save(&path).unwrap();
     assert!(!PostingSettings::load(&path).unwrap().enabled);
 
