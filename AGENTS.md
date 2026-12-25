@@ -27,6 +27,26 @@ data tooling. Uses: Rust, cargo, rustfmt, clippy, gitlint, pre-commit.
   local mock servers.
 - Building the Bevy game needs the Linux alsa, udev, wayland, xkbcommon, and
   X11 headers.
+- Check UI, textures, particles and trailer cuts by viewing screenshots and
+  extracted video frames as images at 1280x800 and 1920x1080; OCR or pixel
+  counts alone miss clipped buttons and ugly effects. Use the game's
+  `--screenshot`/`--view`/`--job`/`--module`/`--step` flags and `tools/trailer.sh`.
+- Screenshot, demo, record and benchmark modes must never write judgments,
+  sidecars, settings or comments.
+- A judgment revealed from the LLM verdict stays locked to its rating; closing
+  or skipping after reveal must not allow a new blind judgment.
+- Keep judging rules, scoring and exports in `ocr-core`; the game renders and
+  dispatches. Letterboxed image drag mapping and key presses are tested at the
+  real Bevy system level.
+- Never POST, PUT or DELETE to a real openQA host from tests or local runs; use
+  a local instance for end-to-end posting checks. Comments always end in
+  `flag:verbatim` and notes are sanitized.
+- `data/judgments.jsonl` and `./data` hold real data: back up before refreshes,
+  test on temporary copies, never delete or rewrite them.
+- OBS: `home:okurz:openqa-control-room` serves Tumbleweed, Slowroll and the
+  `:Leap` subproject. A push to `main` vendors and triggers `_service`; writes
+  to OBS need the user's `OSC_ALLOW_UNATTENDED_WRITES=1` scope; poll
+  `osc results`, never `osc rbl` (it follows the running log and hangs).
 
 ## Maintainability
 
