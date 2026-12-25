@@ -184,6 +184,11 @@ until Reveal.
   `Enter` submits.
 - Outcome effects in the room: product defect `yes` spins a red alarm light,
   `no` puts the fire out, `unproven` leaves smoke (never shown as safe).
+- Completed judgment: `C` copies and opens the job page, `P` manually posts
+  (with confirmation), `A` opens auto-post settings, `B` opens a prefilled
+  product bug report when product defect is `yes`, and `T` opens a prefilled
+  test issue report when the cause is test or infrastructure. `Esc` closes
+  the view.
 - `Esc` closes or leaves the current view without recording an unfinished
   judgment.
 
@@ -295,6 +300,39 @@ text=...` with the comment as its own argv element and no shell.
 - `curl`: configures headers through `curl --config -` on stdin, so the key
   and signature never appear in argv; the comment text is a separate
   `--data-urlencode` argv element and no shell is invoked.
+
+### Reporting bugs and test issues from a completed judgment
+
+The completed judgment panel offers report buttons and keys based on the
+verdict. They only open a URL in the browser via the existing open-job path:
+the game never sends HTTP POST requests, asks for tracker credentials, or
+submits anything. Review and submit in the tracker yourself.
+
+- `Report product bug [B]` appears when product defect is `yes`. It opens the
+  Bugzilla `enter_bug.cgi` link that openQA's IssueReporter generates:
+  `short_desc=[QE][Build BUILD] openQA test fails in MODULE`, a comment with
+  openQA's generic-bug template plus a Control Room verdict section,
+  `product` derived from `DISTRI`/`FLAVOR`/`VERSION` like
+  `OpenSuseBugzillaUtils.pm` (for example `openSUSE Tumbleweed`, or
+  `PUBLIC SUSE Linux Enterprise Server 15 SP3`), `bug_file_loc` set to the
+  job step URL, `cf_foundby=openQA`, and `cf_blocker=Yes`.
+- `Report test issue [T]` appears when the cause is test or infrastructure. It
+  opens the Progress `openqatests/issues/new` URL with `issue[subject]` set to
+  `test fails in MODULE`, the same template plus verdict as
+  `issue[description]`, and `issue[category_id]=152`.
+- The verdict section includes cause, evidence, product defect, severity,
+  score, module/step, evidence location, optional note, job URL, LLM
+  classification/summary, and rating. All query values are URL-encoded; notes
+  are sanitized, stripped of control characters/newlines, and bounded to 500
+  characters (LLM summaries to 1000). No API keys or credentials are included.
+
+Differences from openQA's server-side IssueReporter values: the snapshot has
+no job history, so "Fails since" uses the current job build and "Last good"
+is `(unknown)`; `JOB_DESCRIPTION` may be absent, leaving the test suite
+description empty instead of falling back to the scenario description. For
+the `openqa` DISTRI the product bug button follows openQA's mapping to the
+Progress `openqav3` new-issue URL. An unknown DISTRI falls back to the openQA
+job step page instead of inventing a tracker URL.
 
 ### Recording and benchmarking
 

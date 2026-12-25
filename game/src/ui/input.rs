@@ -225,6 +225,12 @@ pub fn handle_action_keys(
                     if keys.just_pressed(KeyCode::KeyA) {
                         actions.push(UiAction::OpenPostSettings);
                     }
+                    if keys.just_pressed(KeyCode::KeyB) {
+                        actions.push(UiAction::ReportProductBug);
+                    }
+                    if keys.just_pressed(KeyCode::KeyT) {
+                        actions.push(UiAction::ReportTestIssue);
+                    }
                 }
             } else {
                 if keys.any_just_pressed([KeyCode::Escape, KeyCode::KeyE]) {

@@ -7,7 +7,10 @@ use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use bevy::text::LineBreak;
 use bevy::window::PrimaryWindow;
-use ocr_core::{Cause, EvidenceMark, GateRating, Phase, ReasonRating, SoundEffect};
+use ocr_core::{
+    Cause, EvidenceMark, GateRating, Phase, ReasonRating, ReportActionKind, SoundEffect,
+    report_actions_for_judgment,
+};
 
 use crate::assets::{JobData, Jobs};
 use crate::cli::Config;

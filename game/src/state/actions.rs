@@ -1,4 +1,5 @@
 use super::*;
+use ocr_core::ReportActionKind;
 
 pub fn handle_action(
     action: UiAction,
@@ -291,6 +292,12 @@ pub fn handle_action(
         UiAction::OpenPostSettings => open_post_settings(config, state),
         UiAction::EnableAutoPost => enable_auto_post(config, state),
         UiAction::DisableAutoPost => disable_auto_post(config, state),
+        UiAction::ReportProductBug => {
+            open_report(ReportActionKind::ProductBug, jobs, config, state, tasks)
+        }
+        UiAction::ReportTestIssue => {
+            open_report(ReportActionKind::TestIssue, jobs, config, state, tasks)
+        }
     }
 }
 

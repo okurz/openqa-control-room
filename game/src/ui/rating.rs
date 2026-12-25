@@ -367,6 +367,17 @@ pub(super) fn build_complete_panel(
                         UiAction::CopyAndOpen,
                         true,
                     );
+                    for kind in report_actions_for_judgment(&complete.judgment) {
+                        let (label, action) = match kind {
+                            ReportActionKind::ProductBug => {
+                                ("Report product bug [B]", UiAction::ReportProductBug)
+                            }
+                            ReportActionKind::TestIssue => {
+                                ("Report test issue [T]", UiAction::ReportTestIssue)
+                            }
+                        };
+                        spawn_button(row, assets, label, action, false);
+                    }
                     if can_post {
                         if complete.send_confirm {
                             spawn_button(

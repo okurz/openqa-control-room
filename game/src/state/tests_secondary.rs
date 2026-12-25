@@ -1515,6 +1515,209 @@ fn auto_post_prompt_no_persists_and_host_or_version_change_asks_again() {
 }
 
 #[test]
+fn report_buttons_build_urls_for_product_and_test_verdicts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let mut jobs = sample_jobs();
+    let snapshot = &mut jobs.items[0].snapshot;
+    snapshot
+        .settings
+        .insert("DISTRI".to_string(), "opensuse".to_string());
+    snapshot
+        .settings
+        .insert("VERSION".to_string(), "Tumbleweed".to_string());
+    snapshot
+        .settings
+        .insert("FLAVOR".to_string(), "NET".to_string());
+    snapshot
+        .settings
+        .insert("ARCH".to_string(), "x86_64".to_string());
+    snapshot
+        .settings
+        .insert("TEST".to_string(), "jeos".to_string());
+    snapshot
+        .settings
+        .insert("BUILD".to_string(), "20261223".to_string());
+    snapshot.failing_modules[0]
+        .details
+        .push(ocr_core::StepDetail {
+            num: Some(3),
+            result: Some("fail".to_string()),
+            ..Default::default()
+        });
+    let tasks = TaskQueue::default();
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--host",
+        "https://openqa.opensuse.org",
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let mut state = state_with_inspect();
+    finish_judging(&jobs, &config, &mut state, &tasks);
+    dismiss_auto_post_prompt(&jobs, &config, &mut state, &tasks);
+    let test_judge = judge(&state);
+    let (module, step) = report_module_step(&jobs.items[0], test_judge);
+    assert_eq!(module, "bootloader_uefi");
+    assert_eq!(step, 3);
+    let test_url = report_url(
+        ocr_core::ReportActionKind::TestIssue,
+        &config.host,
+        &jobs.items[0],
+        test_judge,
+    )
+    .expect("test issue url");
+    assert!(test_url.starts_with("https://progress.opensuse.org/projects/openqatests/issues/new?"));
+    assert!(
+        report_url(
+            ocr_core::ReportActionKind::ProductBug,
+            &config.host,
+            &jobs.items[0],
+            test_judge
+        )
+        .is_none()
+    );
+
+    let mut product_state = state_with_inspect();
+    finish_judging(&jobs, &config, &mut product_state, &tasks);
+    dismiss_auto_post_prompt(&jobs, &config, &mut product_state, &tasks);
+    if let Overlay::Judge(judge) = &mut product_state.overlay
+        && let Some(complete) = &mut judge.complete
+    {
+        complete.judgment.cause = Cause::Product;
+        complete.judgment.blind_cause = Cause::Product;
+        complete.judgment.evidence = Evidence::Decisive;
+        complete.judgment.evidence_mark = Some(EvidenceMark::ScreenshotRegion {
+            screenshot: "screenshots/shot.png".to_string(),
+            x: 1,
+            y: 2,
+            width: 3,
+            height: 4,
+            module: Some("bootloader_uefi".to_string()),
+            step: Some(3),
+        });
+    }
+    let product_judge = judge(&product_state);
+    let product_url = report_url(
+        ocr_core::ReportActionKind::ProductBug,
+        &config.host,
+        &jobs.items[0],
+        product_judge,
+    )
+    .expect("product url");
+    assert!(product_url.starts_with("https://bugzilla.opensuse.org/enter_bug.cgi?"));
+    assert!(
+        report_url(
+            ocr_core::ReportActionKind::TestIssue,
+            &config.host,
+            &jobs.items[0],
+            product_judge
+        )
+        .is_none()
+    );
+
+    let no_complete = JudgeState::new(
+        0,
+        crate::state::session::new_session(&config, &jobs.items[0]),
+        0,
+        false,
+        0,
+        0,
+        0,
+    );
+    assert!(
+        report_url(
+            ocr_core::ReportActionKind::TestIssue,
+            &config.host,
+            &jobs.items[0],
+            &no_complete
+        )
+        .is_none()
+    );
+
+    let mut blank_host = config.clone();
+    blank_host.host = " ".to_string();
+    handle_action(
+        UiAction::ReportTestIssue,
+        &jobs,
+        &blank_host,
+        &mut state,
+        &tasks,
+    );
+    assert!(state.status.contains("unavailable"));
+    handle_action(
+        UiAction::ReportProductBug,
+        &jobs,
+        &config,
+        &mut state,
+        &tasks,
+    );
+    assert!(state.status.contains("not available"));
+}
+
+#[test]
+fn imported_judgments_and_progress_sidecar_are_bounded() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("judgments.jsonl");
+    let import_path = dir.path().join("imported.jsonl");
+    let line = serde_json::to_string(&test_judgment(42, "bob", Cause::Test)).expect("json");
+    let mut content = String::new();
+    for _ in 0..MAX_IMPORTED_JUDGMENTS + 5 {
+        content.push_str(&line);
+        content.push('\n');
+    }
+    fs::write(&import_path, content).expect("write import");
+    let args = Args::try_parse_from([
+        "control-room-game",
+        "--judgments",
+        path.to_str().unwrap_or("judgments.jsonl"),
+        "--player",
+        "alice",
+        "--import",
+        import_path.to_str().unwrap_or("imported.jsonl"),
+    ])
+    .expect("args");
+    let config = Config::from_args(&args, "alice".to_string());
+    let jobs = sample_jobs();
+    let mut state = UiState::default();
+    initialize_state(&config, &jobs, &mut state);
+    assert_eq!(state.imported_judgments.len(), MAX_IMPORTED_JUDGMENTS);
+    assert!(state.status.contains("import bounded"));
+
+    let progress = |job_id: u64| JobProgress {
+        job_id,
+        player: "alice".to_string(),
+        blind_cause: Cause::Test,
+        evidence: Evidence::Decisive,
+        evidence_mark: None,
+        missing_reason: None,
+        severity: Severity::NonCritical,
+        screenshot: 0,
+        show_needle: false,
+        log_source: 0,
+        module: 0,
+        step: 0,
+        rating: RatingDraft::default(),
+    };
+    let mut store = ProgressStore::default();
+    for index in 0..MAX_PROGRESS_ENTRIES + 5 {
+        store.insert(progress(10_000 + index as u64));
+    }
+    assert_eq!(store.len(), MAX_PROGRESS_ENTRIES);
+    let mut kept = ProgressStore::default();
+    kept.insert(progress(42));
+    kept.insert(progress(43));
+    kept.retain_jobs(&[42].into_iter().collect());
+    assert_eq!(kept.len(), 1);
+    assert!(kept.get("alice", 42).is_some());
+    assert!(kept.get("alice", 43).is_none());
+}
+
+#[test]
 fn reports_fetch_hint_when_no_snapshots_can_be_loaded() {
     let config = demo_config();
     let jobs = Jobs::default();

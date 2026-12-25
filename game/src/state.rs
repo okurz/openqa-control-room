@@ -184,6 +184,8 @@ pub enum UiAction {
     OpenPostSettings,
     EnableAutoPost,
     DisableAutoPost,
+    ReportProductBug,
+    ReportTestIssue,
 }
 #[derive(Resource)]
 pub struct UiState {
@@ -916,6 +918,7 @@ pub fn setup_initial_view(config: &Config, jobs: &Jobs, state: &mut UiState) {
 mod actions;
 mod posting;
 mod progress;
+mod report;
 mod session;
 
 pub use actions::handle_action;
@@ -926,6 +929,8 @@ pub use posting::{
     prompt_example_comment, queue_next_auto_post,
 };
 pub use progress::{JobProgress, MAX_PROGRESS_ENTRIES, ProgressStore, progress_sidecar_path};
+use report::*;
+pub use report::{report_module_step, report_url};
 use session::*;
 
 #[cfg(test)]
