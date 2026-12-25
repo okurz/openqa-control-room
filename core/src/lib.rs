@@ -7,6 +7,7 @@ pub mod judgment;
 pub mod paths;
 pub mod posting;
 pub mod progression;
+pub mod report;
 pub mod snapshot;
 pub mod taxonomy;
 
@@ -48,6 +49,10 @@ pub use progression::{
     AGREEMENT_NOTE, Achievement, AchievementId, JobComparison, JobContext, LeaderboardRow,
     PlayerComparison, ProgressReport, ScoreBreakdown, compare_job, compare_jobs, evaluate_progress,
     leaderboard, module_name_from_screenshot, published_judgments_from_comments, rank_title,
+};
+pub use report::{
+    MAX_REPORT_NOTE_CHARS, MAX_REPORT_SUMMARY_CHARS, ReportActionKind, ReportContext,
+    product_bug_report_url, report_actions_for_judgment, test_issue_report_url,
 };
 pub use snapshot::{
     AUTOINST_LOG_FILE, FailingModule, FetchOptions, FetchSummary, NeedleArea, NeedleCandidate,
